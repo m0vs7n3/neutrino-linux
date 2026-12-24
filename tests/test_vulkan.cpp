@@ -118,7 +118,6 @@ int main(int argc, char** argv) {
                       rgu[i], 0, 2304, 2304, x.data(), cpu_gu.data() + i * 2304);
       float d_i = maxdiff(gu_gpu.data() + i * 2304, cpu_gu.data() + i * 2304, 2304);
       float c_i = (float)cos_sim(gu_gpu.data() + i * 2304, cpu_gu.data() + i * 2304, 2304);
-      std::printf("  gu[%d] e=%u r=%u maxdiff=%.3e cos=%.4f gpu0=%.4f cpu0=%.4f\n", i, experts[i], rgu[i], d_i, c_i, gu_gpu[i*2304], cpu_gu[i*2304]);
       worst_gu = std::max(worst_gu, d_i);
       worst_cos = std::min(worst_cos, c_i);
     }

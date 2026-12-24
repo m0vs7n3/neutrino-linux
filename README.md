@@ -99,6 +99,7 @@ coding prompt and `2+2` prompt.
 | `Write a Python function sum_squares(n) ... Output only the Python code.` (`effort=none`, greedy) | CPU (identical) / Vulkan | ```` ```python\ndef sum_squares(n):\n    return sum(i * i for i in range(1, n + 1))\n``` ```` |
 | `What is 17 * 23? Think step by step, then give the final answer.` (`effort=medium`) | Vulkan | reasoning: computes `17*20 + 17*3 = 340 + 51 = 391`; answer: `17 × 23 = 17 × 20 + 17 × 3 = 340 + 51 = 391`, final `391` |
 | `What is 17 * 23? Think step by step, then give the final answer.` (`effort=low`, thinking budget 90) | CPU | thinking: `17*20=340, 17*3=51, sum=391`, then budget nudge produces the summary; answer: `17 × 23 = 17 × 20 + 17 × 3 = 340 + 51 = 391`, final `391` |
+| `Prove that there are infinitely many primes of the form 4k + 3.` (`effort=medium`, `max_tokens=260`) | Vulkan | correctly starts the standard `N=4p1...pn-1` proof after the thinking budget nudges it to summarize; hit the 260-token length budget at “Every prime” (rerun with a larger `--max-tokens` to finish) |
 
 ### Performance (measured, single request, greedy)
 
@@ -155,9 +156,9 @@ complete for the CPU and hybrid CPU/Vulkan paths.
   | `--ctx` | KV cache | Notes |
   |---:|---:|---|
   | 8,192 | **439.7 MiB** (measured) | default recommended |
-  | 16,384 | ~712 MiB (computed) | allocation scales linearly |
+  | 16,384 | ~696 MiB (computed) | allocation scales linearly |
   | 32,768 | **1,207.7 MiB** (measured) | one-token Vulkan run verified, peak RSS 5,984 MiB |
-  | 131,072 | ~4.4 GiB (computed) | fp16 KV; not run end-to-end here; compressed Fermion-KV is **not** implemented |
+  | 131,072 | ~4.18 GiB (computed) | fp16 KV; not run end-to-end here; compressed Fermion-KV is **not** implemented |
 - **Model weights**: 4,841,920,896 bytes, 1,149 tensors, all parsed with zero
   unknown dtypes or out-of-bounds spans. Needed GPU tensors total 4.616 GB.
 - **Only one model process** should run at a time on this 14 GiB machine. The
