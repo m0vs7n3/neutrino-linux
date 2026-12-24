@@ -1,0 +1,7 @@
+{
+  "architectures": [
+    "Neutrino2ForCausalLM"
+  ],
+  "model_type": "neutrino2",
+  "eos_token_id": 200006
+}

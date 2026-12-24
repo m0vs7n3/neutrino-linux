@@ -1,0 +1,4 @@
+models/*.weights
+build/
+*.o
+*.spv
