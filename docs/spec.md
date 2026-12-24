@@ -66,19 +66,21 @@ Each pass owns an independent **KV cache slot** (`0..47`) and independent **3-ta
 1. **Embed**: `partial = decode_embed_and_norm(tok_id)`, `n_blocks = 0`.
 2. **Pre-loop (`phys = 0..5`)**: run with `kv_slot = phys`, `has_mg = false`.
    - Note: `phys = 0` skips pre-attention `block_attn_res` (no `side.layers.0.attention_input.query`) and uses `partial` directly; `phys = 0` has `is_boundary = true` so after `oproj_sconv` it pushes `embed_norm` to `bs_buf[0]` and sets `partial = o_sconv` (`n_blocks = 1`).
-3. **Save pre-loop state**: `bs_buf[1] = pre_loop_partial` (wait: after `L05` completes, `bs_buf[0]` holds `embed_norm`, `partial` holds `L05` output, `n_blocks = 1`). Copy `partial → pre_loop_partial`.
+3. **Save pre-loop state**: after `L05`, `bs_buf[0] = embed_norm`, `partial` is the running residual sum of `L00..L05`, and `n_blocks = 1`. Copy `partial` to a separate 2304-float buffer `pre_loop_partial` (it is **not** written into `bs_buf[1]` here).
 4. **Loop iteration 0 (`phys = 6..17`)**: `kv_slot = phys` (`6..17`), `has_mg = false`.
-   - `L06` pushes `pre_loop_partial` to `bs_buf[1]`; `L12` pushes block-1 sum to `bs_buf[2]`.
+   - `L06` is a boundary: its o-proj writes the pre-attention `partial` (= `pre_loop_partial`) into `bs_buf[1]` and sets `partial = o_sconv` (`n_blocks = 2`). `L12` is a boundary: it writes its pre-attention `partial` (sum `L06..L11`) into `bs_buf[2]` (`n_blocks = 3`). At the end of `L17`, `bs_buf[0..2] = {embed_norm, pre_loop_partial, L06..L11 sum}` and `partial = L12..L17 sum`.
 5. **Loop iteration 1 (`phys = 6..17`)**:
-   - Compute `msgs12[12][4][2304]` via `block_attn_res_msgs12(bs_buf[0..n_blocks-1], partial, side.message_input.query, n_blocks, eps=1e-6)` over the current `bs_buf`/`partial` state from iteration 0 (where `n_blocks = 3` and `partial` is end of `L17`).
+   - Compute `msgs12[12][4][2304]` with `block_attn_res_msgs12` using **only two candidate vectors**: `bs_buf[2]` (`L06..L11` sum of pass 0) and `partial` (`L12..L17` sum of pass 0). In the shader this is `cfg = {count = max(0, n_blocks - 2) = 1, n_q = 4, eps, base = 2}`: `idx < count` reads `bs_buf[base+idx]`, and the last candidate is always `partial`. `bs_buf[0]` and `bs_buf[1]` are **excluded**.
    - Restore `partial = pre_loop_partial`, `n_blocks = 1`.
-   - Run `phys = 6..17` with `kv_slot = 24 + (phys - 6)` (`24..35`), `has_mg = true`, message index `k = phys - 6`.
+   - Run `phys = 6..17` with `kv_slot = 24 + (phys - 6)` (`24..35`), `has_mg = true`, message index `k = phys - 6`. As in pass 0, `L06` overwrites `bs_buf[1]` and `L12` overwrites `bs_buf[2]`.
 6. **Loop iteration 2 (`phys = 6..17`)**:
-   - Compute `msgs12[12][4][2304]` from iteration 1's `bs_buf[0..n_blocks-1]` + `partial`.
+   - Compute `msgs12[12][4][2304]` from pass 1's `bs_buf[2]` (`L06..L11` sum) and `partial` (`L12..L17` sum), again with `base = 2, count = 1`.
    - Restore `partial = pre_loop_partial`, `n_blocks = 1`.
    - Run `phys = 6..17` with `kv_slot = 36 + (phys - 6)` (`36..47`), `has_mg = true`, message index `k = phys - 6`.
-7. **Tail (`phys = 18..23`)**: run with `kv_slot = phys` (`18..23`), `has_mg = false`.
-8. **Final norm & LM head**: `h_final = block_attn_res(bs_buf[0..n_blocks-1], partial, side.final_input.query, n_q=1)` → `rmsnorm_r51_head` → 4-tier LM head → `head.inv_perm` → softcap `30 * tanh(x / 30)`.
+7. **Tail (`phys = 18..23`)**: run with `kv_slot = phys` (`18..23`), `has_mg = false`. `L18` is a boundary: it writes its pre-attention `partial` (= end of pass 2 `L17`) into `bs_buf[3]` (`n_blocks = 4`).
+8. **Final norm & LM head**: `h_final = block_attn_res(bs_buf[0..3], partial, side.final_input.query, n_q=1)` (five candidates: `embed_norm`, `pre_loop_partial`, pass-2 `L06..L11` sum, pass-2 `L12..L17` sum, and `partial = L18..L23` sum) → `rmsnorm_r51_head` → 4-tier LM head → inverse permutation `P^{-1}` → softcap `30 * tanh(x / 30)`.
+
+Boundary capture happens inside the o-projection/sconv step, **before** the layer's MoE sublayer; `n_blocks` is incremented before the same layer's MLP block-attention-residual runs.
 
 ---
 
@@ -108,17 +110,17 @@ Let `rb = row / 32`, `r = row % 32`, `n_groups = in_dim / group_size`.
   - Payload `pay`: tile offset `(rb * n_groups + g) * 1280` bytes.
     - Low 4-bit plane: `0..511` (`<4 x u32>` at `r * 16`), `512..1023` (`<4 x u32>` at `512 + r * 16`), 8 `u32` words total = 64 nibbles (bits `0..3` of each weight).
     - High 1-bit plane: `1024..1279` (`<2 x u32>` at `1024 + r * 8`), 8 bytes total = 64 sign/MSB bits (byte `k` holds bit 4 for the 8 weights of `u32` word `k` in LSB-to-MSB nibble order).
-- **NF3 g128** (`head.t2`, 65,536 rows):
-  - Scale `sc` (`f16`): `sc[(rb * n_groups + g) * 32 + r]`, where `n_groups = 18`.
-  - Payload `pay`: tile offset `(rb * n_groups + g) * 1536` bytes.
-    - Low 2-bit plane (wait: 4-bit nibbles split into low 2-bit? No, `2` × `<4 x u32>` = 8 `u32` = **256 bits/row? Wait: `128 * 2 = 256`? No, 8 `u32` × 4 weights? Check `fv51_lmhead_t2_nf3g128.ll`:**
-      - Bytes `0..1023`: two `<4 x u32>` = 8 `u32` words (`lo[0..7]`). Each `u32` holds 8 **2-bit** low codes? No, `and 15` = 4 bits! Two 2-bit codes packed into one 4-bit nibble: `lo_nibble = (word >> (4*j)) & 0xF`: wait — `lo_idx0 = lo_nibble & 3`, `lo_idx1 = (lo_nibble >> 2) & 3`! And bytes `1024..1535`: one `<4 x u32>` = 4 `u32` words (`hi[0..3]`), providing 2 extra MSB bits (`0x4` for `idx0`, `0x4` for `idx1`)! So each `lo_nibble` encodes 2 weights (`16` weights per `u32`, `8 * 16 = 128` weights per group):
-        - For `w = 0..7`, `hi_word = (hi[w/2] >> ((w & 1) * 16))`
-        - For `n = 0..7` (8 nibbles of `lo[w]`, `nib = (lo[w] >> (4*n)) & 0xF`, `h2 = (hi_word >> (2*n)) & 0x3`):
-          - `code_even = (nib & 3) | ((h2 & 1) << 2)`
-          - `code_odd  = ((nib >> 2) & 3) | (((h2 >> 1) & 1) << 2)`
-      - Wait: `0xF` in `sh_nf3[64]` maps `(nib & 3) | ((h2 & 1) << 2)` and `((nib >> 2) & 3) | ((h2 & 2) << 1)`! Verified exact against `fv51_lmhead_t2_nf3g128.ll` L15–211!
-
+- **NF3 g128** (`head.t2`, 65,536 rows; 32-row tiles, 1,536 bytes/tile = 3 × 512-byte planes):
+  - `ng = 18` groups; `rb = row/32`, `r = row%32`.
+  - Scale `sc[(rb*18+g)*32 + r]` (f16).
+  - Plane 0: `lo[0..3]` = `<4×u32>` at `tile + r*16` (bytes 0..511).
+  - Plane 1: `lo[4..7]` = `<4×u32>` at `tile + 512 + r*16` (bytes 512..1023).
+  - Plane 2: `hi[0..3]` = `<4×u32>` at `tile + 1024 + r*16` (bytes 1024..1535).
+  - For `w = 0..7`: `lv = lo[w]`; `hw = hi[w/2] >> ((w&1)*16)` (16 bits). For `n = 0..7`:
+    `nib = (lv >> (4*n)) & 0xF`; `h2 = (hw >> (2*n)) & 0x3`;
+    `code_even = (nib & 3) | ((h2 & 1) << 2)`; `code_odd = ((nib >> 2) & 3) | (((h2 >> 1) & 1) << 2)`.
+    Weights `16*w + 2*n` and `16*w + 2*n + 1` use `NF3_H[code_even]` / `NF3_H[code_odd]`.
+  - Equivalently `sh_nf3[t] = { NF3_H[(t&3)|((t>>2)&4)], NF3_H[((t>>2)&3)|((t>>3)&4)] }` with table index `nib | ((h2 & 3) << 4)`.
 ### 3.3 Hybrid VQ Codebooks & Hash Permutation
 Common 16-bit bijective permutation on code `c ∈ [0, 65535]`:
 ```cpp
@@ -152,12 +154,12 @@ Each **half-tile** covers `32 rows × 576 input cols` (`144` `float4` = `9` iter
 - `moe.dn`: `72` row-blocks (`2304/32`) × `2` half-slices (`576` cols each), slice stride `r_dn * 576` bytes.
 - `head.t3` (`r = 8` fixed): `3178` row-blocks (`101696/32`) × `4` quarter-slices (`576` cols each), slice stride `4608` bytes.
 
-Within a slice of `r * 576` bytes (for row `row = 0..31`), each iteration `it = 0..8` produces `16` `uint16_t` codes formed by sliding a 16-bit window over `r`-bit words packed MSB-first in **SoA tile order** (each plane has stride `32` elements across rows `0..31`), seeded with the last word of `it = 8` (`prev_init`):
-- `r = 4` (`2304` B/slice): `uint2[9][32]` (8 bytes/row/iter = 64 bits = 16 codes of 4 bits). Seed = `w[8][row].y`. Window: `fshl(prev, a, 4*k)` for `k=1..3`, `a>>16, a>>12, a>>8, a>>4, a`, then same on `b` with `prev=a`.
-- `r = 5` (`2880` B/slice): `uint2[9][32]` + `ushort[9][32]` (10 bytes/row/iter = 80 bits = 16 codes of 5 bits), tile base stride `320` B/iter (`256` + `64`). Seed = `tail[8][row]`.
-- `r = 6` (`3456` B/slice): `uint2[9][32]` + `uint[9][32]` (12 bytes/row/iter = 96 bits = 16 codes of 6 bits), tile base stride `384` B/iter (`256` + `128`). Seed = `tail[8][row]`.
-- `r = 7` (`4032` B/slice): `uint2[9][32]` + `uint[9][32]` + `ushort[9][32]` (14 bytes/row/iter = 112 bits = 16 codes of 7 bits), tile base stride `448` B/iter (`256` + `128` + `64`). Seed = `tail[8][row]`.
-- `r = 8` (`4608` B/slice): `uint4[9][32]` (16 bytes/row/iter = 128 bits = 16 codes of 8 bits). Seed = `w[8][row].w`. Window: for word `w_k` with previous word `prev`: `fshl(prev, w_k, 8)`, `w_k>>16`, `w_k>>8`, `w_k`.
+Each code is a **16-bit sliding window** (used directly as `code16` in the 16-bit hash permutation) over a cyclic bit ring of `144*r` bits (18r bytes) per row per slice. The windows advance by `r` bits; each code is **not** an r-bit index. The iteration stores 16r bits per row. Bit order is MSB-first over the little-endian `u32` words in plane order (SoA, plane stride 32 rows). For a row, concatenate the 9 iterations' `2r` bytes as `it0, it1, ..., it8`; then slot `t` (0..143) is the 16-bit window starting at cyclic bit `(144*r - (16-r) + t*r) mod (144*r)`. For r=4/5/6/7 the bits per iteration are always `[u32 x2 (256 B plane)][tail plane(s): r5 ushort(64 B); r6 u32(128 B); r7 u32(128 B)+ushort(64 B)]`; r8 is `<4×u32>` per row (16 B). The seed formula (`prev_init`) implements the cyclic wrap of slot 0.
+- `r = 4` (`2304` B/slice): `uint2[9][32]` (8 bytes/row/iter = 64 bits = 16 sliding-window codes at 4-bit stride). Seed = `w[8][row].y`. Window: `fshl(prev, a, 4*k)` for `k=1..3`, `a>>16, a>>12, a>>8, a>>4, a`, then same on `b` with `prev=a`.
+- `r = 5` (`2880` B/slice): `uint2[9][32]` + `ushort[9][32]` (10 bytes/row/iter = 80 bits = 16 sliding-window codes at 5-bit stride), tile base stride `320` B/iter (`256` + `64`), the ushort tail plane is interleaved per iteration. Seed = `tail[8][row]`.
+- `r = 6` (`3456` B/slice): `uint2[9][32]` + `uint[9][32]` (12 bytes/row/iter = 96 bits = 16 sliding-window codes at 6-bit stride), tile base stride `384` B/iter (`256` + `128`). Seed = `tail[8][row]`.
+- `r = 7` (`4032` B/slice): `uint2[9][32]` + `uint[9][32]` + `ushort[9][32]` (14 bytes/row/iter = 112 bits = 16 sliding-window codes at 7-bit stride), tile base stride `448` B/iter (`256` + `128` + `64`). Seed = `tail[8][row]`.
+- `r = 8` (`4608` B/slice): `uint4[9][32]` (16 bytes/row/iter = 128 bits = 16 sliding-window codes at 8-bit stride). Seed = `w[8][row].w`. Window: for word `w_k` with previous word `prev`: `fshl(prev, w_k, 8)`, `w_k>>16`, `w_k>>8`, `w_k`.
 
 Output per row: `dot_accum * (8.0f / 9.0f) * float(al[row])`.
 
@@ -170,11 +172,15 @@ For token `t` (clamped to `0` if `t >= 200058`): `tier = embed.tier_of_tok[t]`, 
 - Tiers 0–2 post-decode: `y[b, i] = sum_k Q[k, b] * x[k*256 + i]` (`Q^T`, `b,k ∈ 0..8`), `FWHT-256(y_b) * (1/16)`, `* embed.sg[b*256 + i]`.
 - All tiers: RMSNorm with `side.embed_tokens.embed_norm.weight` (`eps = 1e-6`).
 
+### 3.6 Accumulation precision (reference Metal kernels vs this port)
+
+The reference Metal shaders accumulate each NF4/NF5/NF3 group dot in `half4` (`air.fma.v4f16`), then convert to fp32 and multiply by the fp16 group scale. Hybrid VQ accumulates the 144 codes of a slice in two alternating `half4` accumulators before the fp32 lane/slice sum and `(8/9)*al` scale. This Linux port deliberately accumulates in fp32 (both CPU and Vulkan kernels); outputs match the reference architecture to within light rounding and are typically slightly more accurate. Greedy outputs of the CPU and Vulkan backends here agree token-for-token on tested prompts (logit max diff ~1e-3).
+
 ---
 
 ## 4. Exact Per-Pass Compute Graph (Single-Token Decode)
 
-Helper **R51 rotation** (for `n_blk = D / 256`; `9` for `D=2304`, `9` for `D=1152`? Wait: `dn` uses `9 × 128 = 1152` with FWHT-128 `* 1/√128`!):
+Helper **R51 rotation** (`n = 2304 = 9×256` uses FWHT-256 with factor `1/16`; the MoE down projection uses `n = 1152 = 9×128` with FWHT-128 and factor `1/√128`):
 - `r51_256(x, sg, Q9)`: `z[k, i] = sg[k*256 + i] * x[k*256 + i]`, `y[b, i] = sum_k Q9[b*9 + k] * z[k, i]`, `out[b] = FWHT-256(y[b]) * (1/16)`.
 - `r51_128(x, sg, Q9)` (used by `swiglu_r51_dn`): `z[k, i] = sg[k*128 + i] * x[k*128 + i]`, `y[b, i] = sum_k Q9[b*9 + k] * z[k, i]`, `out[b] = FWHT-128(y[b]) * (1/√128)`.
 
@@ -195,7 +201,7 @@ Helper **R51 rotation** (for `n_blk = D / 256`; `9` for `D=2304`, `9` for `D=115
    - `q_norm` uses `input_layernorm.weight` (local) or `q_input_layernorm.weight` (global).
    - If `!shared_q`, `k_norm` / `v_norm` use `k/v_input_layernorm.weight` (global) or `input_layernorm.weight` (local mg).
    - Rotate each needed vector with `L.sg.attn_in` & `L.Q.attn_in` → `x_rot[c]` (fp16).
-   - If `is_loop`, compute `u_q = B_q @ fp16(x_norm[0])` (`[32]`).
+   - If `is_loop`, compute `u_q = B_q @ fp16(x_norm[0])` (`[32]`, fp32 accumulation, stored as fp32 — unlike `u_o`, **not** fp16-rounded).
 4. **QKV / OGate / Rel Projections**:
    - `q_raw   = NF4_g128(L.attn.q,   x_rot[0])` (`[3072]`) + (if `is_loop`: `A_q @ u_q`)
    - `og_raw  = NF4_g128(L.attn.og,  x_rot[0])` (`[3072]`)
@@ -206,11 +212,11 @@ Helper **R51 rotation** (for `n_blk = D / 256`; `9` for `D=2304`, `9` for `D=115
    - Global `log_sc = (pos + 1 > 8192) ? (1.0f + 0.1f * logf((pos + 1) / 8192.0f)) : 1.0f`; local `log_sc = 1.0f`.
    - For Q head `h = 0..23`: `q = q_raw[h] * q_norm_scale[h]`; `q *= min(1.0f, 22.627417f / (||q||_2 + 1e-6)) * log_sc`.
    - For rel head `h = 0..23`: `r = rel_raw[h] * rel_norm_scale[h]`; `r *= min(1.0f, 8.0f / (||r||_2 + 1e-6)) * log_sc`; `rel_bias[h, d] = dot(r, rel_proj[:, d])` for `d < min(pos + 1, 1024)`.
-   - Sink: `sink[h] = dot(fp16(x_norm[0]), sink_proj[h])` for `h = 0..23`.
+   - Sink: `sink[h] = dot(x_norm[0], sink_proj[h])` for `h = 0..23` (unrounded fp32 `x_norm`, fp32 `sink_proj`; no fp16 cast).
    - K/V sconv (shift state `(s0,s1,s2) → (s1,s2,cur)` after reading old `(s0,s1,s2)`):
      - **Sliding (static, `[1024, 4]`)**: `out = (s0*w0 + s1*w1 + s2*w2 + cur*w3 + cur) * (1/√5)`.
-     - **Global (dynamic, `sw [4,1024]` + `wp [32,2304]`)**: `d[t] = sw[t, c] + dot(x_norm[kv], wp[head*4 + t, :])`; `out = (cur*d0 + s2*d1 + s1*d2 + s0*d3 + cur) * (1/3)`. (**Reversed tap order!**)
-   - K per KV-head `hkv = 0..7`: L2-clip `22.627417f / (||k||_2 + 1e-6)`, store fp16 in KV cache (`slot = is_sliding ? pos % 1024 : pos`).
+     - **Global (dynamic, `sw [4,1024]` + `wp [32,2304]`)**: `d[t] = sw[t, c] + dot(x_norm[kv], wp[head*4 + t, :])`; `out = (cur*d0 + s2*d1 + s1*d2 + s0*d3 + cur) * (1/3)`. (**Reversed tap order relative to the static conv**, confirmed by `fv51_pf_kv_sconv_store.ll` and `fv51_qkv_prep_and_store.ll`.)
+   - K per KV-head `hkv = 0..7`: L2-clip `22.627417f / (||k||_2 + 1e-6)`, store fp16 in KV cache (`slot = is_sliding ? pos % 1152 : pos`; sliding cache capacity is `sliding_window_size + 128 = 1152`, ring modulo 1152, attention window is still 1024).
    - V per KV-head `hkv = 0..7`: unweighted RMSNorm (`rsqrt(mean(v^2) + 1e-6)`), store fp16 in KV cache.
 6. **GQA Attention + Output Gate + O-input Rotation**:
    - Window start `s0 = (is_sliding && (pos + 1) > 1024) ? (pos + 1 - 1024) : 0`.
@@ -252,7 +258,7 @@ Helper **R51 rotation** (for `n_blk = D / 256`; `9` for `D=2304`, `9` for `D=115
    - `[32768 .. 98303]`: `NF3_g128(head.t2, x_rot)`
    - `[98304 .. 199999]`: `hyb_cb128k(head.t3, x_rot)` (`r = 8`)
    - `[200000 .. 200057]`: `f16_dot(head.t0_w, x_normh)` (**unrotated!**)
-4. Scatter via `logits[head.inv_perm[p]] = 30.0f * tanh(raw[p] / 30.0f)`.
+4. The manifest tensor `head.inv_perm` is a permutation `P` mapping **real vocabulary id → raw logit slot**. `fv51_create_ex` builds the inverse `P^{-1}` and binds it as the shaders' `fwd_perm`; output logits are therefore `logits[P^{-1}[p]] = 30.0f * tanh(raw[p] / 30.0f)`. (Only the first 95 ids and the special tokens are fixed points of `P`; using `P[p]` instead of `P^{-1}[p]` silently corrupts most vocabulary ids.)
 
 ---
 

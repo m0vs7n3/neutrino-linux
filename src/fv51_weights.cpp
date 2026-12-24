@@ -438,6 +438,15 @@ bool FV51Weights::load(const std::string& path, std::string& err) {
   t = req("side.final_input.query"); if (!t) return false; head_.final_query = t->f32();
   t = req("side.norm.weight");       if (!t) return false; head_.final_norm = t->f32();
 
+  // The manifest's head.inv_perm maps real vocabulary id -> raw logit slot
+  // (fv51_create_ex inverts it into the shaders' fwd_perm); build the raw ->
+  // real mapping used for output logits.
+  head_fwd_perm_.assign(cfg_.unpadded_vocab_size, 0);
+  for (uint32_t i = 0; i < cfg_.unpadded_vocab_size; ++i) {
+    const uint32_t dst = head_.inv_perm[i];
+    if (dst < cfg_.unpadded_vocab_size) head_fwd_perm_[dst] = i;
+  }
+
   t = req("side.message_input.query"); if (!t) return false; message_input_query_ = t->f32();
   t = req("router_bias"); if (!t) return false;
   const float* router_bias_all = t->f32();
@@ -460,6 +469,37 @@ bool FV51Weights::load(const std::string& path, std::string& err) {
   vocab_cb128k_f32_.resize(16384 * 4);
   for (uint32_t i = 0; i < 16384 * 4; ++i) {
     vocab_cb128k_f32_[i] = static_cast<float>(voc_cb[i]);
+  }
+
+  // Pre-expand both 16-bit hybrid codebooks: every possible code16 maps to 4
+  // signed weights (hash permutation + codebook lookup + sign lanes).
+  hyb_lut32_f32_.resize(65536 * 4);
+  hyb_lut128k_f32_.resize(65536 * 4);
+  for (uint32_t c = 0; c < 65536; ++c) {
+    uint16_t h = static_cast<uint16_t>(c ^ (c >> 8));
+    h = static_cast<uint16_t>(h * 34997u);
+    h = static_cast<uint16_t>(h ^ (h >> 7));
+    h = static_cast<uint16_t>(h * 56109u);
+    const uint16_t p = static_cast<uint16_t>(h ^ (h >> 9));
+    // cb32: 12-bit codebook index from p[11:0] and p[15:14]; signs from h[13:10].
+    {
+      const uint32_t idx = (p & 0x3FFu) | ((p >> 14) << 10);
+      for (uint32_t lane = 0; lane < 4; ++lane) {
+        float v = cb32_f32_[idx * 4 + lane];
+        if (h & (0x0400u << lane)) v = -v;
+        hyb_lut32_f32_[c * 4 + lane] = v;
+      }
+    }
+    // vocab_cb128k: 14-bit codebook index from p[11:0] and p[15:14]; only lanes 2/3 flip.
+    {
+      const uint32_t idx = (p & 0xFFFu) | ((p >> 14) << 12);
+      for (uint32_t lane = 0; lane < 4; ++lane) {
+        float v = vocab_cb128k_f32_[idx * 4 + lane];
+        if (lane == 2 && (h & 0x1000u)) v = -v;
+        if (lane == 3 && (h & 0x2000u)) v = -v;
+        hyb_lut128k_f32_[c * 4 + lane] = v;
+      }
+    }
   }
 
   // Expand vocab_lut_i8 ([1024, 4] int8) -> vocab_lut_exp_f32 ([65536, 4] float)

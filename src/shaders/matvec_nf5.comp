@@ -1,0 +1,60 @@
+#version 450
+layout(local_size_x = 64) in;
+layout(push_constant) uniform PC {
+  uint pay_off; uint aux_off; uint x_off; uint out_off; uint al_off; uint out_dim; uint in_dim; uint r;
+} pc;
+layout(std430, binding = 0) readonly buffer Pay { uint pay[]; };
+layout(std430, binding = 1) readonly buffer Aux { uint aux[]; };
+layout(std430, binding = 2) readonly buffer X { float x[]; };
+layout(std430, binding = 3) writeonly buffer Out { float outv[]; };
+layout(std430, binding = 4) readonly buffer Al { uint al[]; };
+shared float sx[2304];
+const float NF5[32] = float[32](
+  -3.26172, -2.69141, -2.31836, -2.02930, -1.78809, -1.57715, -1.38770, -1.21289,
+  -1.04980, -0.895507, -0.748046, -0.605469, -0.467285, -0.331787, -0.198364, -0.065979,
+   0.065979, 0.198364, 0.331787, 0.467285, 0.605469, 0.748046, 0.895507, 1.04980,
+   1.21289, 1.38770, 1.57715, 1.78809, 2.02930, 2.31836, 2.69141, 3.26172);
+void main() {
+  uint tid = gl_LocalInvocationID.x;
+  uint in_dim = pc.in_dim;
+  uint xb = pc.x_off >> 2;
+  for (uint i = tid; i < in_dim; i += 64u) sx[i] = x[xb + i];
+  barrier();
+  uint row = gl_WorkGroupID.x * 64u + tid;
+  if (row >= pc.out_dim) return;
+  uint rb = row >> 5;
+  uint rr = row & 31u;
+  uint ng = in_dim >> 6;
+  uint pay_base = pc.pay_off >> 2;
+  uint aux_base = pc.aux_off >> 2;
+  float total = 0.0;
+  for (uint g = 0; g < ng; ++g) {
+    uint tile = rb * ng + g;
+    uint tb = pay_base + tile * 320u;
+    uint lo0 = tb + (rr << 2);
+    uint lo1 = tb + 128u + (rr << 2);
+    uint hb = tb + 256u + (rr << 1);
+    uint hw0 = pay[hb];
+    uint hw1 = pay[hb + 1u];
+    float acc = 0.0;
+    for (uint c = 0; c < 2u; ++c) {
+      uint lo = (c == 0u) ? lo0 : lo1;
+      uint hw = (c == 0u) ? hw0 : hw1;
+      for (uint w = 0; w < 4u; ++w) {
+        uint v = pay[lo + w];
+        uint hbyte = (hw >> (w * 8u)) & 255u;
+        uint col = (g << 6) + (c << 5) + (w << 3);
+        for (uint j = 0; j < 8u; ++j) {
+          uint code = ((v >> (4u * j)) & 15u) | (((hbyte >> j) & 1u) << 4);
+          acc += NF5[code] * sx[col + j];
+        }
+      }
+    }
+    uint si = tile * 32u + rr;
+    uint sw = aux[aux_base + (si >> 1)];
+    vec2 sh = unpackHalf2x16(sw);
+    float s = ((si & 1u) != 0u) ? sh.y : sh.x;
+    total += acc * s;
+  }
+  outv[(pc.out_off >> 2) + row] = total;
+}

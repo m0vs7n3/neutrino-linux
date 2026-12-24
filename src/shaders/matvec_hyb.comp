@@ -1,0 +1,129 @@
+#version 450
+layout(local_size_x = 128) in;
+layout(push_constant) uniform PC {
+  uint pay_off; uint x_off; uint out_off; uint out_dim; uint in_dim; uint ex_count; uint x_stride; uint reserved;
+  uint er[8]; uint eoff[8]; uint eal[8];
+} pc;
+layout(std430, binding = 0) readonly buffer Pay { uint pay[]; };
+layout(std430, binding = 1) readonly buffer Lut { uint lut[]; };  // 4 half weights = 2 uints per code
+layout(std430, binding = 2) readonly buffer X { float x[]; };
+layout(std430, binding = 3) writeonly buffer Out { float outv[]; };
+layout(std430, binding = 4) readonly buffer Al { uint al[]; };
+// 32 threads = 8 rows x 4 code-splits. Sub-lane 0 of each row builds the row's
+// bit words once; all four sub-lanes then process 36 sliding-window codes each.
+shared float sx[576];
+shared uint sbits[32 * 39];
+shared float pred[128];
+
+uint load16(uint byte_off) {
+  uint w = pay[byte_off >> 2];
+  return (w >> ((byte_off & 3u) * 8u)) & 0xffffu;
+}
+
+void main() {
+  uint tid = gl_LocalInvocationID.x;
+  uint ns = pc.in_dim / 576u;
+  uint per_expert = (pc.out_dim >> 5) * ns;
+  uint gid = gl_WorkGroupID.x;
+  uint k = gid / per_expert;
+  uint rem = gid - k * per_expert;
+  uint rb = rem / ns;
+  uint s = rem - rb * ns;
+  uint row_in_wg = tid >> 2;
+  uint sub = tid & 3u;
+  uint row = rb * 32u + row_in_wg;
+  uint xb = ((pc.x_off + k * pc.x_stride) >> 2) + s * 576u;
+  for (uint i = tid; i < 576u; i += 128u) sx[i] = x[xb + i];
+  uint r = pc.er[k];
+  uint total_bits = 144u * r;
+  uint wbase = row_in_wg * 39u;
+  if (sub == 0u && row < pc.out_dim) {
+    uint rr = row & 31u;
+    uint iter_bytes = 64u * r;
+    uint tile_idx = rb * ns + s;
+    uint tile_byte = pc.pay_off + pc.eoff[k] + tile_idx * (576u * r);
+    uint accum = 0u;
+    uint nbits = 0u;
+    uint wi = 0u;
+    for (uint it = 0; it < 9u; ++it) {
+      uint slab = tile_byte + it * iter_bytes;
+      uint base0 = (r == 8u) ? (slab + rr * 16u) : (slab + rr * 8u);
+      uint w0 = pay[base0 >> 2];
+      uint w1 = pay[(base0 >> 2) + 1u];
+      if (nbits == 0u) { sbits[wbase + wi++] = w0; }
+      else {
+        sbits[wbase + wi++] = ((accum & 0xffffu) << 16) | (w0 >> 16);
+        accum = w0 & 0xffffu;
+      }
+      if (nbits == 0u) { sbits[wbase + wi++] = w1; }
+      else {
+        sbits[wbase + wi++] = ((accum & 0xffffu) << 16) | (w1 >> 16);
+        accum = w1 & 0xffffu;
+      }
+      if (r == 8u) {
+        uint w2 = pay[(base0 >> 2) + 2u];
+        uint w3 = pay[(base0 >> 2) + 3u];
+        sbits[wbase + wi++] = w2;
+        sbits[wbase + wi++] = w3;
+      } else if (r == 5u) {
+        uint v = load16(slab + 256u + rr * 2u);
+        if (nbits == 0u) { accum = v; nbits = 16u; }
+        else { sbits[wbase + wi++] = ((accum & 0xffffu) << 16) | v; accum = 0u; nbits = 0u; }
+      } else if (r == 6u) {
+        uint v = pay[(slab + 256u + rr * 4u) >> 2];
+        if (nbits == 0u) { sbits[wbase + wi++] = v; }
+        else {
+          sbits[wbase + wi++] = ((accum & 0xffffu) << 16) | (v >> 16);
+          accum = v & 0xffffu;
+        }
+      } else if (r == 7u) {
+        uint v = pay[(slab + 256u + rr * 4u) >> 2];
+        uint v2 = load16(slab + 384u + rr * 2u);
+        if (nbits == 0u) { sbits[wbase + wi++] = v; accum = v2; nbits = 16u; }
+        else {
+          sbits[wbase + wi++] = ((accum & 0xffffu) << 16) | (v >> 16);
+          accum = v & 0xffffu;
+          sbits[wbase + wi++] = ((accum & 0xffffu) << 16) | v2;
+          accum = 0u; nbits = 0u;
+        }
+      }
+    }
+    if (nbits == 16u) {
+      sbits[wbase + wi] = ((accum & 0xffffu) << 16) | (sbits[wbase] >> 16);
+    }
+  }
+  barrier();
+  float acc = 0.0;
+  if (row < pc.out_dim) {
+    uint wc = (total_bits + 31u) >> 5;
+    uint start = (total_bits - (16u - r) + (sub * 36u) * r) % total_bits;
+    for (uint t = 0; t < 36u; ++t) {
+      uint widx = start >> 5;
+      uint off = start & 31u;
+      uint w = sbits[wbase + widx];
+      uint code16;
+      if (off <= 16u) {
+        code16 = (w >> (16u - off)) & 0xffffu;
+      } else {
+        uint wn = sbits[wbase + ((widx + 1u == wc) ? 0u : (widx + 1u))];
+        code16 = ((w << (off - 16u)) | (wn >> (48u - off))) & 0xffffu;
+      }
+      vec2 wa = unpackHalf2x16(lut[code16 * 2u]);
+      vec2 wb = unpackHalf2x16(lut[code16 * 2u + 1u]);
+      uint xo = (sub * 36u + t) * 4u;
+      acc += wa.x * sx[xo] + wa.y * sx[xo + 1u] + wb.x * sx[xo + 2u] + wb.y * sx[xo + 3u];
+      start += r;
+      if (start >= total_bits) start -= total_bits;
+    }
+  }
+  pred[tid] = acc;
+  barrier();
+  if (sub == 0u && row < pc.out_dim) {
+    float sum = pred[tid] + pred[tid + 1u] + pred[tid + 2u] + pred[tid + 3u];
+    uint half_idx = (pc.eal[k] >> 1) + row;
+    uint aw = al[half_idx >> 1];
+    vec2 av2 = unpackHalf2x16(aw);
+    float av = ((half_idx & 1u) != 0u) ? av2.y : av2.x;
+    outv[(pc.out_off >> 2) + k * (ns * pc.out_dim) + s * pc.out_dim + row] = sum * (8.0 / 9.0) * av;
+  }
+}

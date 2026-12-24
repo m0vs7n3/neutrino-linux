@@ -2,3 +2,8 @@ models/*.weights
 build/
 *.o
 *.spv
+
+.venv/
+__pycache__/
+*.pyc
+build-*/

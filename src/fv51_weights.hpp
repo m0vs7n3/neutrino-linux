@@ -197,11 +197,17 @@ class FV51Weights {
   const float* message_input_query() const { return message_input_query_; } // [12, 4, 2304]
   const uint8_t* mapped_base() const { return map_base_; }
   size_t mapped_size() const { return map_size_; }
+  // inverse of manifest head.inv_perm: raw logit slot p -> real vocabulary id
+  const uint32_t* head_fwd_perm() const { return head_fwd_perm_.data(); }
 
   // Derived codebooks (built on load, tiny: < 2 MiB total)
   const float* cb32_f32() const { return cb32_f32_.data(); }               // [4096 * 4]
   const float* vocab_cb128k_f32() const { return vocab_cb128k_f32_.data(); } // [16384 * 4]
   const float* vocab_lut_exp_f32() const { return vocab_lut_exp_f32_.data(); } // [65536 * 4]
+  // Pre-expanded 16-bit code -> signed 4-float weight tables for the two
+  // hybrid VQ codebooks (hash permutation + sign flips already applied).
+  const float* hyb_lut32_f32() const { return hyb_lut32_f32_.data(); }       // [65536 * 4]
+  const float* hyb_lut128k_f32() const { return hyb_lut128k_f32_.data(); }   // [65536 * 4]
 
   const TensorView* find(const std::string& name) const;
 
@@ -220,6 +226,9 @@ class FV51Weights {
   std::vector<float> cb32_f32_;
   std::vector<float> vocab_cb128k_f32_;
   std::vector<float> vocab_lut_exp_f32_;
+  std::vector<float> hyb_lut32_f32_;
+  std::vector<float> hyb_lut128k_f32_;
+  std::vector<uint32_t> head_fwd_perm_;
 };
 
 // Shared exact lookup tables
