@@ -1833,8 +1833,10 @@ def main(argv: list[str] | None = None) -> int:
     if not report_path.is_absolute():
         report_path = Path.cwd() / report_path
     report_path.parent.mkdir(parents=True, exist_ok=True)
-    report_path.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n",
-                           encoding="utf-8")
+    report_text = json.dumps(report, indent=2, ensure_ascii=False) + "\n"
+    # keep committed reports free of machine-specific absolute paths
+    report_text = report_text.replace(str(ROOT), "<repo>").replace(str(Path.home()), "~")
+    report_path.write_text(report_text, encoding="utf-8")
 
     print_summary(suites, report_path, report)
     failed_required = any(s.status == "fail" and s.required for s in suites)
