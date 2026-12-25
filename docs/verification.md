@@ -498,3 +498,15 @@ unchanged by the race fixes (top-1 greedy matches; compressed-KV cosine
 - `test_graph`: GRAPH PARITY PASS (compressed-KV tolerance; identical top-1)
 - `bench_graph 2048 0 10 0`: 24.83 tok/s wall incl. logits readback (GPU 38.0 ms/token, peak RSS 7,791 MiB)
 - `bench_graph 131072 0 1 131067`: 10.91 tok/s at pos 131,069 (GPU 89.8 ms), peak RSS 8,182 MiB
+
+### 8.4 Final-build 8K needle re-run
+
+After all hardening/shader-race fixes, `scripts/needle_test.py --backend vulkan
+--ctx 12288 --threads 4 --fillers 420` was re-run on the final build:
+```text
+[needle] prompt chars=49336 tokens=8016 ctx=12288 backend=vulkan
+739184
+[needle] elapsed=482.7s pass=True
+```
+(482.7 s included heavy unrelated CPU load from a headless SwiftShader browser;
+the answer was exact.)
