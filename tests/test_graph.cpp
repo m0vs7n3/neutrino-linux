@@ -2,6 +2,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <numeric>
 #include <string>
@@ -20,7 +21,8 @@ static double cos_sim(const float* a, const float* b, size_t n) {
 }
 
 int main(int argc, char** argv) {
-  std::string wpath = argc > 1 ? argv[1] : "/home/johann/Projects/neutrino-linux/models/neutrino-2-mac.weights";
+  const char* env_w = std::getenv("NEUTRINO_WEIGHTS");
+  std::string wpath = argc > 1 ? argv[1] : (env_w ? env_w : "models/neutrino-2-mac.weights");
   FV51Weights w;
   std::string err;
   if (!w.load(wpath, err)) { std::printf("load failed: %s\n", err.c_str()); return 1; }

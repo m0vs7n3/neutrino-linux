@@ -41,13 +41,17 @@ def main():
     if ntok > args.ctx - 64:
         print("[needle] prompt too close to ctx; increase --ctx")
         return 2
+    py = ROOT / ".venv/bin/python"
+    py_exe = str(py) if py.exists() else sys.executable
     exe = Path.home() / ".local/bin/neutrino"
-    cmd = [str(exe) if exe.exists() else sys.executable,
-           "chat", "--backend", args.backend, "--ctx", str(args.ctx),
-           "--threads", str(args.threads), "--max-tokens", "24",
-           "--temperature", "0", "--no-thinking", prompt]
-    if not exe.exists():
-        cmd = [sys.executable, str(ROOT / "tools/neutrino.py")] + cmd[1:]
+    if exe.exists():
+        cmd = [str(exe), "chat", "--backend", args.backend, "--ctx", str(args.ctx),
+               "--threads", str(args.threads), "--max-tokens", "24",
+               "--temperature", "0", "--no-thinking", prompt]
+    else:
+        cmd = [py_exe, str(ROOT / "tools/neutrino.py"), "chat", "--backend", args.backend,
+               "--ctx", str(args.ctx), "--threads", str(args.threads), "--max-tokens", "24",
+               "--temperature", "0", "--no-thinking", prompt]
     import time
     t0 = time.perf_counter()
     res = subprocess.run(cmd, capture_output=True, text=True, timeout=1800)

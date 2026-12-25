@@ -1,0 +1,33 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake ninja-build glslc libvulkan-dev spirv-tools python3-venv python3-pip
+      - name: Set up Python venv
+        run: |
+          python3 -m venv .venv
+          .venv/bin/pip install --upgrade pip
+          .venv/bin/pip install 'tokenizers>=0.20,<1.0' jinja2 numpy
+      - name: Configure and build
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build -j 4
+      - name: Fast tests (no model weights)
+        run: |
+          ./build/test_kernels
+          .venv/bin/python tests/test_frontend.py
+          .venv/bin/python tests/test_fuzz.py
+          .venv/bin/python tests/test_security.py
+          if [ -f tests/test_harness.py ]; then
+            .venv/bin/python tests/test_harness.py --json docs/test-report.json
+          fi

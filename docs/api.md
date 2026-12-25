@@ -1,5 +1,9 @@
 # Neutrino-2 OpenAI-compatible API (`neutrino serve`)
 
+Part of [`neutrino-linux`](../README.md). See the [README](../README.md) for
+build/install/weights/CLI quickstart, [`architecture.md`](architecture.md) for
+internals, and [`troubleshooting.md`](troubleshooting.md) for common failures.
+
 `tools/neutrino.py serve` (installed as `~/.local/bin/neutrino`) exposes the
 native C++/Vulkan/CPU engine behind a small, dependency-free Python HTTP server.
 The default listen address is `127.0.0.1:8000` (deliberately **not** 8080/8090,
@@ -29,6 +33,7 @@ Global / common options (also available on each subcommand):
 | `--ctx N` | KV context length (default 8192) |
 | `--threads N` | CPU threads (default 4) |
 | `--backend cpu\|vulkan\|auto` | Inference backend (default `auto`) |
+| `--kv-mode k4v2\|fp16` | Vulkan global KV mode: `k4v2` compressed (default) or `fp16` for A/B (env `NEUTRINO_KV_MODE`; maps to native `N2_KV_MODE`) |
 
 `serve`-specific options:
 
@@ -45,11 +50,12 @@ Global / common options (also available on each subcommand):
 | `--max-body-bytes N` | `33554432` (32 MiB) | Request body limit, returns HTTP 413 above it |
 | `--max-new-ceiling N` | none | Optional cap on requested `max_tokens` / `max_completion_tokens` / `max_output_tokens` (clamped) |
 | `--client-timeout SECONDS` | `60` | Socket read/write timeout |
+| `--max-request-threads N` | `32` | Max concurrent HTTP request handler threads (`1..512`); excess connections get HTTP 503 `too_many_requests` |
 | `--warmup` | off | Run one tiny model step before printing serving/ready |
 
 Precedence for configurable values: CLI flag > environment variable > config
 file > built-in default. Supported config keys (top-level or under a `[server]`
-table):
+table; unknown keys are rejected with a config error):
 
 ```toml
 # ~/.config/neutrino/config.toml
@@ -58,17 +64,21 @@ port = 8000
 ctx = 8192
 threads = 4
 backend = "auto"          # "cpu" | "vulkan" | "auto"
+kv_mode = "k4v2"          # "k4v2" compressed | "fp16" A/B
 effort = "medium"         # none|minimal|low|medium|high|xhigh|max
 max_tokens = 1024
 api_key = ""              # empty/absent disables auth
 queue_timeout = 120.0
 # optional extras: cors_origin, max_body_bytes, max_new_ceiling, client_timeout,
-# weights, lib
+# max_request_threads, weights, lib
 ```
 
-Environment variables: `NEUTRINO_WEIGHTS`, `NEUTRINO_LIB`,
-`NEUTRINO_API_KEY`, `NEUTRINO_PORT`, and `NEUTRINO_CONFIG` (config path).
-`NEUTRINO_HOST` is also honored for `serve`.
+`--log-json` and `--warmup` are CLI-only (not TOML keys). Environment
+variables: `NEUTRINO_WEIGHTS`, `NEUTRINO_LIB`, `NEUTRINO_API_KEY`,
+`NEUTRINO_PORT`, `NEUTRINO_KV_MODE`, `NEUTRINO_CONFIG` (config path), and
+`NEUTRINO_ROOT` (repo root used for default assets/weights/lib when the
+script is launched from elsewhere). `NEUTRINO_HOST` is also honored for
+`serve`.
 
 Existing subcommands are unchanged:
 
@@ -119,19 +129,25 @@ All errors use the OpenAI error envelope:
 | 429 | Single generation slot not available within `--queue-timeout` (`code: "queue_timeout"`, `Retry-After: 1`) |
 | 500 | Engine/generation failure; the process and model stay loaded for subsequent requests |
 | 501 | `/v1/responses` with `stream:true` |
+| 503 | All `--max-request-threads` HTTP handler slots are busy (`code: "too_many_requests"`, `type: "server_error"`); returned before a handler thread is started |
 
-Requests are fully validated and rendered/tokenized (including the context
-length check) **before** the generation queue is acquired, so malformed or
-over-long requests never trigger model work.
+JSON bodies must be valid strict JSON (non-finite numbers such as `NaN` /
+`Infinity`, nesting deeper than 64, invalid Unicode surrogates, and
+conflicting/invalid `Content-Length`/`Transfer-Encoding` headers are rejected
+with 400). Requests are fully validated and rendered/tokenized (including the
+context length check) **before** the generation queue is acquired, so
+malformed or over-long requests never trigger model work.
 
 ### `POST /v1/chat/completions`
 
 Request fields:
 
-- `messages` (required): non-empty list of `{role, content}` where `role` is
-  `system|developer|user|assistant|tool`; `content` is a string, a list of text
-  parts (strings or objects), or `null` (for assistant tool calls). Assistant
-  `tool_calls` are accepted and canonicalized for the prompt template.
+- `messages` (required): non-empty list (max 256) of `{role, content}` where
+  `role` is `system|developer|user|assistant|tool`; `content` is a string, a
+  list of text parts (strings, or objects with `type: "text"|"input_text"` and
+  string `text`), or `null` only for an assistant message with non-empty
+  `tool_calls`. Other roles require non-null content. Assistant `tool_calls`
+  are accepted and canonicalized for the prompt template.
 - `model`: string (informational; only `neutrino-2` is served).
 - `max_tokens` / `max_completion_tokens`: integer ≥ 1 (clamped by
   `--max-new-ceiling` if set). The effective cap is also bounded by remaining
@@ -139,9 +155,10 @@ Request fields:
 - `temperature`: number in `[0, 2]` (default 0.6).
 - `top_p`: number in `[0, 1]` (default 0.95).
 - `seed`: integer (reproducible sampling; reduced modulo `2**32`).
-- `stop`: string or list of strings. Applied to `content` with a hold-back
-  buffer: bytes of a potential stop string are never streamed, and generation
-  stops when the string is complete (`finish_reason: "stop"`).
+- `stop`: string or list of strings (max 16 sequences, each ≤ 256 chars).
+  Applied to `content` with a hold-back buffer: bytes of a potential stop
+  string are never streamed, and generation stops when the string is complete
+  (`finish_reason: "stop"`).
 - `reasoning_effort`: `none|minimal|low|medium|high|xhigh|max` or numeric in
   `[0, 0.99]`; also accepted as `reasoning.effort`. Unknown values return 400.
 - `enable_thinking`: boolean (also accepted via `chat_template_kwargs.enable_thinking`);
@@ -153,8 +170,9 @@ Request fields:
   token-level 8-gram repeated 4 times breaker nudges thinking earlier, and a
   16-gram repeated 4 times breaker stops non-tool content loops.
 - `tools`: list of OpenAI function tools `{type:"function", function:{name,
-  description?, parameters?}}` (flat `{name,...}` also accepted). Validated
-  strictly (function type, non-empty unique names, string description, object
+  description?, parameters?}}` (flat `{name,...}` also accepted), max 128
+  tools; names ≤ 256 chars and descriptions ≤ 65,536 chars. Validated strictly
+  (function type, non-empty unique names, string description, object
   parameters).
 - `tool_choice`: `"none"|"auto"|"required"` or named
   `{"type":"function","function":{"name":"..."}}` (must name a declared tool).
@@ -264,6 +282,10 @@ neutrino_uptime_seconds 12.3
 - A single generation slot (`Semaphore(1)`) protects the engine. Additional
   requests wait up to `--queue-timeout`; if the wait expires the server returns
   429 `queue_timeout` with `Retry-After: 1`.
+- HTTP handler concurrency is capped by `--max-request-threads` (default 32,
+  config `max_request_threads`). When all slots are in use, new connections
+  receive an immediate 503 JSON error with `code: "too_many_requests"`; this
+  is separate from the generation queue's 429.
 - Streaming writes are flushed per delta. A broken pipe/reset/timeout on write
   sets the request's cancel flag; the generator checks cancellation before each
   prefill/decode step and raises, `finally` closes the generator (releasing the

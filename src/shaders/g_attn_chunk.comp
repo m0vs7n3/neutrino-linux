@@ -16,6 +16,8 @@ shared float sc[128];
 shared float sw[128];
 shared float red[128];
 shared float qsh[128];
+shared float vsum[256];
+shared float vscale[128];
 const float LM4[16] = float[16](-2.67773,-2.03320,-1.58984,-1.23340,-0.924316,-0.643066,-0.379150,-0.125244,0.125244,0.379150,0.643066,0.924316,1.23340,1.58984,2.03320,2.67773);
 const float LM2[4] = float[4](-1.504880,-0.452148,0.452148,1.504880);
 float ldf(uint off) { return uintBitsToFloat(s[off >> 2]); }
@@ -72,16 +74,17 @@ void main() {
   float mx = red[0];
   float wgt = exp(score - mx);
   sw[tid] = wgt;
-  red[tid] = wgt;
+  sc[tid] = wgt;
   barrier();
   for (uint stp = 64u; stp > 0u; stp >>= 1) {
-    if (tid < stp) red[tid] += red[tid + stp];
+    if (tid < stp) sc[tid] += sc[tid + stp];
     barrier();
   }
+  float lsum = sc[0];
   if (tid == 0u) {
     uint idx = h * pc.max_chunks + chunk;
     s[(pc.part_m_off >> 2) + idx] = floatBitsToUint(mx);
-    s[(pc.part_l_off >> 2) + idx] = floatBitsToUint(red[0]);
+    s[(pc.part_l_off >> 2) + idx] = floatBitsToUint(lsum);
   }
   // Each thread owns one head-dim d and sums over the chunk.
   float acc = 0.0;
@@ -104,23 +107,30 @@ void main() {
       a0 += wj * vv.x;
       a1 += wj * vv.y;
     }
-    if (hf == 0u) { sc[qq * 2u] = a0; sc[qq * 2u + 1u] = a1; }
-    else { red[qq * 2u] = a0; red[qq * 2u + 1u] = a1; }
+    uint voff = (hf == 0u) ? 0u : 128u;
+    vsum[voff + qq * 2u] = a0;
+    vsum[voff + qq * 2u + 1u] = a1;
     barrier();
     uint q2 = tid >> 1;
     uint k2 = tid & 1u;
-    float s0 = (k2 == 0u) ? sc[q2 * 2u] : sc[q2 * 2u + 1u];
-    float s1 = (k2 == 0u) ? red[q2 * 2u] : red[q2 * 2u + 1u];
+    float s0 = (k2 == 0u) ? vsum[q2 * 2u] : vsum[q2 * 2u + 1u];
+    float s1 = (k2 == 0u) ? vsum[128u + q2 * 2u] : vsum[128u + q2 * 2u + 1u];
     acc = s0 + s1;
   } else {
+    uint vt = chunk_start + tid;
+    if (vt < end) {
+      uint wb0 = (pc.kv_base_half >> 1) + vt * 200u;
+      vscale[tid] = unpackHalf2x16(kvp[wb0 + 192u + hkv]).y;
+    } else {
+      vscale[tid] = 0.0;
+    }
+    barrier();
     for (uint j = 0; j < jmax; ++j) {
       uint tj = chunk_start + j;
       uint wbase = (pc.kv_base_half >> 1) + tj * 200u;
-      uint swj = kvp[wbase + 192u + hkv];
-      float vs = unpackHalf2x16(swj).y;
       uint word = kvp[wbase + 128u + hkv * 8u + (d >> 4)];
       uint code = (word >> ((d & 15u) * 2u)) & 3u;
-      acc += sw[j] * vs * LM2[code];
+      acc += sw[j] * vscale[j] * LM2[code];
     }
   }
   uint oidx = (h * pc.max_chunks + chunk) * 128u + d;

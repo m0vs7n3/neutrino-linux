@@ -8,6 +8,15 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 find_package(Threads REQUIRED)
 find_package(Vulkan REQUIRED)
 
+# Native optimization flags differ between AArch64 (Apple M5 / Linux ARM) and x86_64.
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
+  set(NEUTRINO_ARCH_FLAGS -mcpu=native)
+elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
+  set(NEUTRINO_ARCH_FLAGS -march=native)
+else()
+  set(NEUTRINO_ARCH_FLAGS "")
+endif()
+
 set(SPV_DIR ${CMAKE_BINARY_DIR}/spv)
 file(MAKE_DIRECTORY ${SPV_DIR})
 set(SHADER_SRCS
@@ -80,26 +89,26 @@ add_library(neutrino_core STATIC
 add_dependencies(neutrino_core neutrino_shaders)
 target_include_directories(neutrino_core PUBLIC src PRIVATE ${SPV_DIR})
 target_compile_options(neutrino_core PRIVATE
-  -O3 -mcpu=native -fno-math-errno -Wall -Wextra -Wno-unused-parameter
+  -O3 ${NEUTRINO_ARCH_FLAGS} -fno-math-errno -Wall -Wextra -Wno-unused-parameter
 )
 target_link_libraries(neutrino_core PUBLIC Threads::Threads m Vulkan::Vulkan)
 
 add_library(neutrino_ffi SHARED
   src/ffi.cpp
 )
-target_compile_options(neutrino_ffi PRIVATE -O3 -mcpu=native -Wall -Wextra)
+target_compile_options(neutrino_ffi PRIVATE -O3 ${NEUTRINO_ARCH_FLAGS} -Wall -Wextra)
 target_link_libraries(neutrino_ffi PRIVATE neutrino_core)
 
 add_executable(test_kernels
   tests/test_kernels.cpp
 )
-target_compile_options(test_kernels PRIVATE -O3 -mcpu=native -Wall -Wextra)
+target_compile_options(test_kernels PRIVATE -O3 ${NEUTRINO_ARCH_FLAGS} -Wall -Wextra)
 target_link_libraries(test_kernels PRIVATE neutrino_core)
 
 add_executable(neutrino_cpu
   src/main_cpu.cpp
 )
-target_compile_options(neutrino_cpu PRIVATE -O3 -mcpu=native -Wall -Wextra)
+target_compile_options(neutrino_cpu PRIVATE -O3 ${NEUTRINO_ARCH_FLAGS} -Wall -Wextra)
 target_link_libraries(neutrino_cpu PRIVATE neutrino_core)
 
 add_executable(test_vulkan

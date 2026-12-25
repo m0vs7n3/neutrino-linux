@@ -12,57 +12,134 @@
     "prefill_1k": {
       "prompt_tokens": 1019,
       "user_prompt_tokens": 985,
-      "seconds": 40.027,
-      "tok_per_s": 25.46,
+      "seconds": 40.601,
+      "tok_per_s": 25.1,
       "backend": "vulkan full GPU-resident graph, compressed K4/V2 global KV",
-      "note": ".venv/bin/neutrino bench --backend vulkan --ctx 2048 --max-tokens 8 --no-thinking (82x filler sentence); prompt_tokens includes chat template."
+      "note": ".venv/bin/python tools/neutrino.py bench --backend vulkan --ctx 2048 --max-tokens 8 --no-thinking (82x filler sentence); prompt_tokens includes chat template; measured on the final build after shader race/robustness fixes (range ~25.1-25.5 tok/s across runs, CPU background load affects it)."
     },
     "decode_short": {
       "prompt_tokens": 1019,
       "max_tokens": 8,
-      "decode_tok_per_s": 26.69,
+      "decode_tok_per_s": 26.92,
       "note": "decode window from the same bench run; greedy."
+    },
+    "note_on_position_runs": "bench_graph allocates the full KV buffer at the requested context, zeroes it at init, and steps one token at the target position (ctx-3 after valid warmups); kernel-level timings, not full-prompt prefills. Earlier numbers at pos=ctx-2 were invalid (warmups stepped to pos>=max_seq; fixed by position validation and updated scripts).",
+    "decode_16k_position": {
+      "context": 16384,
+      "position": 16381,
+      "position_runs_tok_per_s": [
+        19.76,
+        19.79,
+        20.32
+      ],
+      "gpu_step_ms_range": [
+        47.5,
+        48.6
+      ],
+      "note": "bench_graph ctx-5 start so warmups and decode stay < max_seq; KV zeroed at init."
     },
     "decode_32k_position": {
       "context": 32768,
-      "position": 32766,
-      "gpu_step_ms": 53.3,
-      "tok_per_s": 18.4
+      "position": 32765,
+      "position_runs_tok_per_s": [
+        16.58,
+        16.89,
+        17.67
+      ],
+      "gpu_step_ms_range": [
+        53.7,
+        55.7
+      ],
+      "peak_rss_mib_range": [
+        7829.6,
+        8127.0
+      ]
     },
     "decode_65k_position": {
       "context": 65536,
-      "position": 65534,
-      "gpu_step_ms": 66.0,
-      "tok_per_s": 14.7
+      "position": 65533,
+      "position_runs_tok_per_s": [
+        13.88,
+        13.96,
+        13.97
+      ],
+      "gpu_step_ms_range": [
+        67.9,
+        69.9
+      ],
+      "peak_rss_mib_range": [
+        7810.2,
+        8613.2
+      ]
     },
     "decode_131k_position": {
       "context": 131072,
-      "position": 131070,
-      "gpu_step_ms": 93.8,
-      "tok_per_s": 10.55
-    },
-    "note_on_position_runs": "bench_graph allocates the full KV buffer at the requested context and steps one token at the target position; these are kernel-level timings, not full-prompt prefills."
+      "position": 131069,
+      "position_runs_tok_per_s": [
+        10.16,
+        10.0,
+        10.34
+      ],
+      "gpu_step_ms_range": [
+        95.9,
+        97.9
+      ],
+      "peak_rss_mib_range": [
+        8651.5,
+        9364.7
+      ]
+    }
   },
   "memory": {
     "compressed_kv_layout": "local passes: fp16 K/V 1152-slot ring (40 passes, ~180 MiB); global passes: per-token K4/V2 quantized with normalized 128-pt Hadamard, per-token fp16 std, LM4/LM2 centroids (800 bytes/token/pass, 8 passes). N2_KV_MODE=fp16 selects an fp16 global KV layout for A/B quality comparison (not for 131K memory).",
     "contexts": {
+      "16384": {
+        "kv_mib": 246,
+        "graph_scratch_mib": 134,
+        "peak_rss_mib_range": [
+          7630.6,
+          7747.9
+        ],
+        "decode_tok_per_s_range": [
+          19.76,
+          20.32
+        ]
+      },
       "32768": {
         "kv_mib": 380,
         "graph_scratch_mib": 136,
-        "peak_rss_mib": 8541.9,
-        "decode_tok_per_s": 18.4
+        "peak_rss_mib_range": [
+          7829.6,
+          8127.0
+        ],
+        "decode_tok_per_s_range": [
+          16.58,
+          17.67
+        ]
       },
       "65536": {
         "kv_mib": 580,
         "graph_scratch_mib": 140,
-        "peak_rss_mib": 8418.3,
-        "decode_tok_per_s": 14.7
+        "peak_rss_mib_range": [
+          7810.2,
+          8613.2
+        ],
+        "decode_tok_per_s_range": [
+          13.88,
+          13.97
+        ]
       },
       "131072": {
         "kv_mib": 980,
         "graph_scratch_mib": 146,
-        "peak_rss_mib": 8335.8,
-        "decode_tok_per_s": 10.55
+        "peak_rss_mib_range": [
+          8651.5,
+          9364.7
+        ],
+        "decode_tok_per_s_range": [
+          10.0,
+          10.34
+        ]
       }
     }
   },
@@ -106,7 +183,7 @@
     "fp16_ab": "N2_KV_MODE=fp16 graph vs CPU fixture: maxdiff 0.013-0.21, cosine 0.999989-0.9999999 (discrete expert flips account for the larger per-element diff at step 1)."
   },
   "needle_8k": {
-    "prompt": "~8016 tokens with a numeric archive reference identifier 739184 buried near the beginning plus 300 filler sentences; question asks for the identifier",
+    "prompt": "~8016 tokens with a numeric archive reference identifier 739184 buried near the beginning plus ~420 filler sentences; question asks for the identifier",
     "backend": "vulkan compressed K4/V2 global KV",
     "answer": "739184",
     "exact_match": true,
@@ -115,12 +192,13 @@
     "note": "An earlier prompt using the words 'secret validation code' triggered the model's own refusal/hallucination behaviour even on fp16/CPU paths; switching to a neutral numeric identifier tests KV retrieval itself."
   },
   "gates": {
-    "prefill_25_tok_s_1k": "MET: 25.46 tok/s on 1019-token prompt (985 user tokens), final compressed-KV build",
-    "decode_10_tok_s_16k": "MET with margin: 18.40 tok/s at 32K position (16K was 18.4+ tok/s); 10.55 tok/s at 131K; position-stepped kernel timings",
+    "prefill_25_tok_s_1k": "MET: 25.10 tok/s on 1019-token prompt (985 user tokens), final build (range 25.1-25.5)",
+    "decode_10_tok_s_16k": "MET: 19.8-20.3 tok/s at 16K position (pos 16381); 16.6-17.7 at 32K; 13.9-14.0 at 65K; 10.0-10.3 at 131K (valid position-stepped kernel timings)",
     "kv_131k_le_1_1_gib": "MET: 980 MiB KV at ctx 131072",
-    "rss_le_10_gib_32k_65k_131k": "MET: 8542/8418/8336 MiB peak RSS",
+    "rss_le_10_gib_32k_65k_131k": "MET: max observed 8127 / 8613 / 9365 MiB peak RSS across runs",
     "needle_8k": "MET: exact identifier recalled from 8016-token context",
     "spec_decode_equal_greedy_and_target_sampling": "NOT MET: speculative decoding with the real Neutrino-2-Draft checkpoint is not implemented",
     "exact_k4v2_k3v2_bitstream": "NOT MET: simplified per-token K4/V2 format; no separate k3v2 mode (N2_KV_MODE=fp16 exists for comparison)"
-  }
+  },
+  "robustness_notes": "Final build also fixes shared-memory reduction races in g_attn_chunk/g_attn_prep, validates pos<max_seq, zeros KV on init/reset, checks Vulkan subgroup/flags/limits, supports >4 weight chunks, and hardens HTTP input validation/auth/framing; swarm test harness 387 fake/unit checks pass."
 }

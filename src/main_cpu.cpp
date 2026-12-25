@@ -35,7 +35,8 @@ void print_top(const float* logits, uint32_t V, int k = 8) {
 }  // namespace
 
 int main(int argc, char** argv) {
-  std::string weights = "/home/johann/Projects/neutrino-linux/models/neutrino-2-mac.weights";
+  const char* env_w = std::getenv("NEUTRINO_WEIGHTS");
+  std::string weights = env_w ? env_w : "models/neutrino-2-mac.weights";
   uint32_t ctx = 8192;
   uint32_t threads = 8;
   int bench = 0;

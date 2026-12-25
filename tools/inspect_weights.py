@@ -82,7 +82,7 @@ def main() -> int:
     ap.add_argument(
         "weights",
         nargs="?",
-        default="/home/johann/Projects/neutrino-linux/models/neutrino-2-mac.weights",
+        default=str(Path(__file__).resolve().parent.parent / "models" / "neutrino-2-mac.weights"),
         type=Path,
     )
     ap.add_argument("--verify-sha256", action="store_true")

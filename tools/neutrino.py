@@ -36,13 +36,25 @@ from tokenizers import Tokenizer
 VERSION = "0.2.0"
 VERSION_STRING = f"neutrino-linux {VERSION}"
 MODEL_ID = "neutrino-2"
-ROOT = Path(__file__).resolve().parent.parent
+_ROOT_ENV = os.environ.get("NEUTRINO_ROOT")
+ROOT = Path(_ROOT_ENV).expanduser().resolve() if _ROOT_ENV else Path(__file__).resolve().parent.parent
 ASSETS = ROOT / "assets" / "tokenizer"
 DEFAULT_WEIGHTS = ROOT / "models" / "neutrino-2-mac.weights"
 DEFAULT_LIB = Path(os.environ.get("NEUTRINO_LIB", ROOT / "build" / "libneutrino_ffi.so"))
 DEFAULT_CONFIG_PATH = Path.home() / ".config" / "neutrino" / "config.toml"
 DEFAULT_MAX_BODY_BYTES = 32 * 1024 * 1024
 DEFAULT_QUEUE_TIMEOUT = 120.0
+MAX_MESSAGES = 256
+MAX_STOPS = 16
+MAX_STOP_CHARS = 256
+MAX_TOOLS = 128
+MAX_TOOL_NAME_CHARS = 256
+MAX_TOOL_DESC_CHARS = 65536
+ALLOWED_CONFIG_KEYS = {
+    "host", "port", "ctx", "threads", "backend", "kv_mode", "effort",
+    "max_tokens", "api_key", "queue_timeout", "cors_origin", "max_body_bytes",
+    "max_new_ceiling", "client_timeout", "max_request_threads", "weights", "lib",
+}
 
 VALID_ROLES = ("system", "developer", "user", "assistant", "tool")
 ALLOWED_TOOL_CHOICES = ("none", "auto", "required")
@@ -814,7 +826,7 @@ class Generator:
                     finish_reason = "length"
                     break
                 if think_open and not think_done and not forced_queue:
-                    budget_hit = budget > 0 and think_len >= budget
+                    budget_hit = (budget == 0 and thinking_budget is not None) or (budget > 0 and think_len >= budget)
                     repeat_hit = (not repeat_think_used
                                   and RepeatGuard.repeated(generated, 8, 4))
                     if (budget_hit or repeat_hit) and len(generated) + 4 < max_tokens:
@@ -918,6 +930,33 @@ class Generator:
 # ---------------------------------------------------------------------------
 # Request validation helpers
 # ---------------------------------------------------------------------------
+
+def _reject_json_constant(name: str):
+    raise ValueError(f"invalid JSON constant: {name}")
+
+
+def validate_json_value(obj: Any, depth: int = 0) -> None:
+    """Reject NaN/Infinity and strings that cannot be encoded as strict UTF-8."""
+    if depth > 64:
+        raise ValueError("JSON nesting too deep")
+    if isinstance(obj, float):
+        if not math.isfinite(obj):
+            raise ValueError("non-finite JSON number")
+    elif isinstance(obj, str):
+        try:
+            obj.encode("utf-8", "strict")
+        except UnicodeEncodeError:
+            raise ValueError("invalid Unicode surrogate in JSON string")
+    elif isinstance(obj, dict):
+        for k, v in obj.items():
+            if not isinstance(k, str):
+                raise ValueError("JSON object key must be a string")
+            validate_json_value(k, depth + 1)
+            validate_json_value(v, depth + 1)
+    elif isinstance(obj, list):
+        for v in obj:
+            validate_json_value(v, depth + 1)
+
 def _is_int_value(v: Any) -> bool:
     return isinstance(v, int) and not isinstance(v, bool)
 
@@ -953,6 +992,8 @@ def validate_effort(effort: Any, default: Any = "medium") -> Any:
 def validate_messages(messages: Any) -> list[dict]:
     if not isinstance(messages, list) or not messages:
         raise APIError(400, "messages must be a non-empty list", param="messages")
+    if len(messages) > MAX_MESSAGES:
+        raise APIError(400, f"too many messages (limit {MAX_MESSAGES})", param="messages")
     for i, m in enumerate(messages):
         if not isinstance(m, dict):
             raise APIError(400, f"messages[{i}] must be an object", param="messages")
@@ -960,23 +1001,30 @@ def validate_messages(messages: Any) -> list[dict]:
         if not isinstance(role, str) or role not in VALID_ROLES:
             raise APIError(400, f"invalid message role: {role!r}", param=f"messages[{i}].role")
         content = m.get("content")
-        if content is not None:
-            if isinstance(content, str):
-                pass
-            elif isinstance(content, list):
-                for j, part in enumerate(content):
-                    if isinstance(part, str):
-                        continue
-                    if not isinstance(part, dict):
-                        raise APIError(400, f"messages[{i}].content[{j}] must be a string or object",
-                                       param="messages")
-                    ptype = part.get("type")
-                    if ptype is not None and not isinstance(ptype, str):
-                        raise APIError(400, f"messages[{i}].content[{j}].type must be a string",
-                                       param="messages")
-            else:
-                raise APIError(400, "unsupported message content", param="messages")
         tool_calls = m.get("tool_calls")
+        if content is None:
+            if not (role == "assistant" and isinstance(tool_calls, list) and tool_calls):
+                raise APIError(400, f"messages[{i}].content is required for role {role!r}",
+                               param=f"messages[{i}].content")
+        elif isinstance(content, str):
+            pass
+        elif isinstance(content, list):
+            for j, part in enumerate(content):
+                if isinstance(part, str):
+                    continue
+                if not isinstance(part, dict):
+                    raise APIError(400, f"messages[{i}].content[{j}] must be a string or object",
+                                   param="messages")
+                ptype = part.get("type")
+                if not isinstance(ptype, str) or ptype not in ("text", "input_text"):
+                    raise APIError(400,
+                        f"messages[{i}].content[{j}].type must be 'text' or 'input_text'",
+                        param="messages")
+                if not isinstance(part.get("text"), str):
+                    raise APIError(400, f"messages[{i}].content[{j}].text must be a string",
+                                   param="messages")
+        else:
+            raise APIError(400, "unsupported message content", param="messages")
         if tool_calls is not None:
             if not isinstance(tool_calls, list):
                 raise APIError(400, f"messages[{i}].tool_calls must be a list", param="messages")
@@ -995,15 +1043,20 @@ def validate_stop(stop: Any) -> Optional[list[str]]:
     if stop is None:
         return None
     if isinstance(stop, str):
-        return [stop] if stop else []
-    if isinstance(stop, list):
+        out = [stop] if stop else []
+    elif isinstance(stop, list):
         out = []
         for s in stop:
             if not isinstance(s, str):
                 raise APIError(400, "stop must be a string or a list of strings", param="stop")
             out.append(s)
-        return out
-    raise APIError(400, "stop must be a string or a list of strings", param="stop")
+    else:
+        raise APIError(400, "stop must be a string or a list of strings", param="stop")
+    if len(out) > MAX_STOPS:
+        raise APIError(400, f"too many stop sequences (limit {MAX_STOPS})", param="stop")
+    if any(len(x) > MAX_STOP_CHARS for x in out):
+        raise APIError(400, f"stop sequence too long (limit {MAX_STOP_CHARS} chars)", param="stop")
+    return out
 
 
 def validate_seed(seed: Any) -> Optional[int]:
@@ -1048,6 +1101,8 @@ def validate_tools(tools: Any, tool_choice: Any) -> tuple[Optional[list], Option
     if tools is not None:
         if not isinstance(tools, list):
             raise APIError(400, "tools must be a list", param="tools")
+        if len(tools) > MAX_TOOLS:
+            raise APIError(400, f"too many tools (limit {MAX_TOOLS})", param="tools")
         for i, t in enumerate(tools):
             if not isinstance(t, dict):
                 raise APIError(400, f"tools[{i}] must be an object", param="tools")
@@ -1063,12 +1118,16 @@ def validate_tools(tools: Any, tool_choice: Any) -> tuple[Optional[list], Option
             name = fn.get("name")
             if not isinstance(name, str) or not name:
                 raise APIError(400, f"tools[{i}] requires a non-empty function name", param="tools")
+            if len(name) > MAX_TOOL_NAME_CHARS:
+                raise APIError(400, f"tools[{i}] function name too long (limit {MAX_TOOL_NAME_CHARS})", param="tools")
             if name in tool_names:
                 raise APIError(400, f"duplicate tool name: {name!r}", param="tools")
             tool_names.add(name)
             desc = fn.get("description")
             if desc is not None and not isinstance(desc, str):
                 raise APIError(400, f"tools[{i}].description must be a string", param="tools")
+            if isinstance(desc, str) and len(desc) > MAX_TOOL_DESC_CHARS:
+                raise APIError(400, f"tools[{i}].description too long (limit {MAX_TOOL_DESC_CHARS})", param="tools")
             params = fn.get("parameters")
             if params is not None and not isinstance(params, dict):
                 raise APIError(400, f"tools[{i}].parameters must be an object", param="tools")
@@ -1424,7 +1483,8 @@ class Metrics:
 
 
 class NeutrinoHTTPServer(ThreadingHTTPServer):
-    daemon_threads = True
+    daemon_threads = False
+    block_on_close = True
     allow_reuse_address = True
     request_queue_size = 64
 
@@ -1432,7 +1492,7 @@ class NeutrinoHTTPServer(ThreadingHTTPServer):
                  default_max_tokens: int, api_key: Optional[str],
                  queue_timeout: float, cors_origin: str, log_json: bool,
                  max_body_bytes: int, max_new_ceiling: Optional[int],
-                 client_timeout: float):
+                 client_timeout: float, max_request_threads: int = 32):
         self.gen = gen
         self.default_effort = default_effort
         self.default_max_tokens = default_max_tokens
@@ -1443,6 +1503,8 @@ class NeutrinoHTTPServer(ThreadingHTTPServer):
         self.max_body_bytes = int(max_body_bytes)
         self.max_new_ceiling = max_new_ceiling
         self.client_timeout = float(client_timeout)
+        self.max_request_threads = max(1, int(max_request_threads))
+        self.request_slots = threading.BoundedSemaphore(self.max_request_threads)
         self.gate = threading.Semaphore(1)
         self.shutdown_event = threading.Event()
         self.active_cancels: set[threading.Event] = set()
@@ -1451,6 +1513,34 @@ class NeutrinoHTTPServer(ThreadingHTTPServer):
         self.metrics = Metrics()
         self.started_at = time.time()
         super().__init__(addr, handler)
+
+    def process_request(self, request, client_address):
+        if not self.request_slots.acquire(blocking=False):
+            try:
+                body = (b'{"error":{"message":"too many concurrent requests",'
+                        b'"type":"server_error","param":null,"code":"too_many_requests"}}')
+                request.sendall(b"HTTP/1.1 503 Service Unavailable\r\n"
+                                b"Content-Type: application/json; charset=utf-8\r\n"
+                                b"Content-Length: " + str(len(body)).encode() +
+                                b"\r\nConnection: close\r\n\r\n" + body)
+            except Exception:
+                pass
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except Exception:
+            self.request_slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            try:
+                self.request_slots.release()
+            except ValueError:
+                pass
 
     def register_cancel(self, ev: threading.Event) -> None:
         with self.active_lock:
@@ -1480,6 +1570,12 @@ class NeutrinoHandler(BaseHTTPRequestHandler):
         except Exception:
             pass
 
+    @staticmethod
+    def _safe_request_id(raw: Optional[str]) -> str:
+        if raw and re.fullmatch(r"[A-Za-z0-9._:-]{1,128}", raw):
+            return raw
+        return uuid.uuid4().hex[:16]
+
     def log_message(self, fmt, *a):
         # Request logging is done as one structured line per request in _dispatch.
         return
@@ -1498,8 +1594,15 @@ class NeutrinoHandler(BaseHTTPRequestHandler):
         if origin != "*":
             self.send_header("Vary", "Origin")
 
+    @staticmethod
+    def _json_bytes(obj: dict) -> bytes:
+        try:
+            return json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8", "strict")
+        except UnicodeEncodeError:
+            return json.dumps(obj, ensure_ascii=True, separators=(",", ":")).encode("ascii")
+
     def _send_json(self, obj: dict, code: int = 200, headers: Optional[dict] = None):
-        body = json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        body = self._json_bytes(obj)
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
@@ -1551,7 +1654,7 @@ class NeutrinoHandler(BaseHTTPRequestHandler):
         self.close_connection = True
 
     def _sse_send(self, obj: dict) -> bool:
-        data = ("data: " + json.dumps(obj, ensure_ascii=False, separators=(",", ":")) + "\n\n").encode("utf-8")
+        data = b"data: " + self._json_bytes(obj) + b"\n\n"
         try:
             self.wfile.write(data)
             self.wfile.flush()
@@ -1577,7 +1680,7 @@ class NeutrinoHandler(BaseHTTPRequestHandler):
 
     def do_OPTIONS(self):
         self._req_start = time.monotonic()
-        self._request_id = self.headers.get("X-Request-ID") or uuid.uuid4().hex[:16]
+        self._request_id = self._safe_request_id(self.headers.get("X-Request-ID"))
         self._headers_started = False
         self._status = 0
         self._extra = {}
@@ -1612,7 +1715,7 @@ class NeutrinoHandler(BaseHTTPRequestHandler):
         self._req_start = time.monotonic()
         self._status = 0
         self._headers_started = False
-        self._request_id = self.headers.get("X-Request-ID") or uuid.uuid4().hex[:16]
+        self._request_id = self._safe_request_id(self.headers.get("X-Request-ID"))
         self._extra: dict[str, Any] = {}
         self._endpoint = "unknown"
         self._path = self.path
@@ -1660,6 +1763,17 @@ class NeutrinoHandler(BaseHTTPRequestHandler):
                 pass
             self._log_request(method, status)
 
+    @staticmethod
+    def _log_safe(value: Any) -> str:
+        out = []
+        for ch in str(value):
+            o = ord(ch)
+            if ch in ("\n", "\r", "\t") or o < 32 or o == 127:
+                out.append(f"\\x{o:02x}")
+            else:
+                out.append(ch)
+        return "".join(out)
+
     def _log_request(self, method: str, status: int):
         duration_ms = (time.monotonic() - self._req_start) * 1000.0
         try:
@@ -1679,9 +1793,10 @@ class NeutrinoHandler(BaseHTTPRequestHandler):
                 rec.update(self._extra)
                 sys.stderr.write(json.dumps(rec, ensure_ascii=False, separators=(",", ":")) + "\n")
             else:
-                extra = " ".join(f"{k}={v}" for k, v in self._extra.items())
-                line = (f"[neutrino] {self.client_address[0]} {method} {self._path} -> {status} "
-                        f"{duration_ms:.1f}ms req={self._request_id}")
+                extra = " ".join(f"{self._log_safe(k)}={self._log_safe(v)}"
+                                 for k, v in self._extra.items())
+                line = (f"[neutrino] {self.client_address[0]} {method} {self._log_safe(self._path)} "
+                        f"-> {status} {duration_ms:.1f}ms req={self._log_safe(self._request_id)}")
                 if extra:
                     line += " " + extra
                 sys.stderr.write(line + "\n")
@@ -1738,7 +1853,13 @@ class NeutrinoHandler(BaseHTTPRequestHandler):
                 token = parts[1].strip()
         if token is None:
             token = self.headers.get("X-API-Key")
-        if not token or not hmac.compare_digest(str(token), str(key)):
+        try:
+            auth_ok = bool(token) and hmac.compare_digest(
+                str(token).encode("utf-8", "surrogatepass"),
+                str(key).encode("utf-8", "surrogatepass"))
+        except (UnicodeError, TypeError):
+            auth_ok = False
+        if not auth_ok:
             raise APIError(
                 401, "invalid or missing API key", "authentication_error",
                 code="invalid_api_key", headers={"WWW-Authenticate": "Bearer"})
@@ -1798,55 +1919,107 @@ class NeutrinoHandler(BaseHTTPRequestHandler):
             return self._responses()
         raise APIError(404, "not found", "not_found_error", code="not_found")
 
+    def _body_deadline(self) -> float:
+        return time.monotonic() + max(1.0, float(self.server.client_timeout))
+
+    def _set_read_deadline(self, deadline: float) -> None:
+        rem = deadline - time.monotonic()
+        if rem <= 0:
+            raise APIError(408, "timed out reading request body", "timeout_error", code="timeout")
+        try:
+            self.connection.settimeout(min(float(self.server.client_timeout), max(0.01, rem)))
+        except Exception:
+            pass
+
+    def _read_body_exact(self, remaining: int, deadline: float) -> bytes:
+        out = bytearray()
+        while remaining > 0:
+            self._set_read_deadline(deadline)
+            chunk = self.rfile.read1(min(65536, remaining))
+            if not chunk:
+                raise APIError(400, "incomplete request body", code="invalid_body")
+            out.extend(chunk)
+            remaining -= len(chunk)
+        return bytes(out)
+
+    def _read_line_limited(self, limit: int, deadline: float) -> bytes:
+        self._set_read_deadline(deadline)
+        line = self.rfile.readline(limit + 1)
+        if len(line) > limit:
+            raise APIError(400, "request body line too long", code="invalid_body")
+        if time.monotonic() > deadline:
+            raise APIError(408, "timed out reading request body", "timeout_error", code="timeout")
+        return line
+
     def _read_body(self) -> bytes:
         max_bytes = self.server.max_body_bytes
-        te = (self.headers.get("Transfer-Encoding") or "").lower()
-        if "chunked" in te:
+        deadline = self._body_deadline()
+        te_raw = self.headers.get("Transfer-Encoding")
+        cl_raw = self.headers.get("Content-Length")
+        if te_raw is not None and cl_raw is not None:
+            self.close_connection = True
+            raise APIError(400, "Transfer-Encoding and Content-Length cannot both be set",
+                           code="invalid_body")
+        if te_raw is not None:
+            if te_raw.strip().lower() != "chunked":
+                self.close_connection = True
+                raise APIError(400, "unsupported Transfer-Encoding (only chunked is supported)",
+                               code="invalid_body")
             data = bytearray()
             while True:
-                line = self.rfile.readline(65537)
+                line = self._read_line_limited(1024, deadline)
                 if not line:
                     raise APIError(400, "incomplete chunked request body", code="invalid_body")
-                size_s = line.split(b";", 1)[0].strip()
-                try:
-                    size = int(size_s, 16)
-                except Exception:
+                if not line.endswith(b"\r\n"):
+                    self.close_connection = True
+                    raise APIError(400, "malformed chunked request body", code="invalid_body")
+                size_s = line[:-2].split(b";", 1)[0].strip()
+                if not re.fullmatch(rb"[0-9A-Fa-f]{1,16}", size_s or b""):
+                    self.close_connection = True
                     raise APIError(400, "invalid chunked request body", code="invalid_body")
-                if size < 0:
-                    raise APIError(400, "invalid chunked request body", code="invalid_body")
+                size = int(size_s, 16)
                 if size == 0:
+                    total_trailer = 0
+                    lines = 0
                     while True:
-                        trailer = self.rfile.readline(65537)
-                        if not trailer or trailer in (b"\r\n", b"\n"):
+                        trailer = self._read_line_limited(2048, deadline)
+                        if not trailer:
+                            raise APIError(400, "incomplete chunked trailers", code="invalid_body")
+                        total_trailer += len(trailer)
+                        lines += 1
+                        if total_trailer > 8192 or lines > 32:
+                            self.close_connection = True
+                            raise APIError(400, "chunked trailers too large", code="invalid_body")
+                        if trailer in (b"\r\n", b"\n"):
                             break
+                        if not trailer.endswith(b"\r\n"):
+                            self.close_connection = True
+                            raise APIError(400, "malformed chunked trailers", code="invalid_body")
                     break
                 if len(data) + size > max_bytes:
                     self.close_connection = True
                     raise APIError(413, f"request body too large (limit {max_bytes} bytes)",
                                    code="request_too_large")
-                chunk = self.rfile.read(size)
-                if len(chunk) != size:
-                    raise APIError(400, "incomplete chunked request body", code="invalid_body")
-                data.extend(chunk)
-                self.rfile.read(2)
+                data.extend(self._read_body_exact(size, deadline))
+                crlf = self._read_body_exact(2, deadline)
+                if crlf != b"\r\n":
+                    self.close_connection = True
+                    raise APIError(400, "malformed chunk terminator", code="invalid_body")
             return bytes(data)
-        cl = self.headers.get("Content-Length")
-        if cl is None:
+        if cl_raw is None:
             return b""
-        try:
-            n = int(cl)
-        except Exception:
+        cl_s = cl_raw.strip()
+        if not re.fullmatch(r"[0-9]{1,12}", cl_s or ""):
+            self.close_connection = True
             raise APIError(400, "invalid Content-Length", code="invalid_content_length")
-        if n < 0:
-            raise APIError(400, "invalid Content-Length", code="invalid_content_length")
+        n = int(cl_s)
         if n > max_bytes:
             self.close_connection = True
             raise APIError(413, f"request body too large: {n} > {max_bytes} bytes",
                            code="request_too_large")
-        raw = self.rfile.read(n)
-        if len(raw) != n:
-            raise APIError(400, "incomplete request body", code="invalid_body")
-        return raw
+        if n == 0:
+            return b""
+        return self._read_body_exact(n, deadline)
 
     def _read_json(self) -> dict:
         try:
@@ -1856,7 +2029,8 @@ class NeutrinoHandler(BaseHTTPRequestHandler):
         if not raw.strip():
             raise APIError(400, "invalid JSON body: empty body", code="invalid_json")
         try:
-            obj = json.loads(raw.decode("utf-8"))
+            obj = json.loads(raw.decode("utf-8"), parse_constant=_reject_json_constant)
+            validate_json_value(obj)
         except Exception as e:
             raise APIError(400, f"invalid JSON body: {e}", code="invalid_json")
         if not isinstance(obj, dict):
@@ -2327,13 +2501,14 @@ def make_server(gen: Generator, host: str, port: int, default_effort: Any = "med
                 cors_origin: str = "*", log_json: bool = False,
                 max_body_bytes: int = DEFAULT_MAX_BODY_BYTES,
                 max_new_ceiling: Optional[int] = None,
-                client_timeout: float = 60.0) -> NeutrinoHTTPServer:
+                client_timeout: float = 60.0,
+                max_request_threads: int = 32) -> NeutrinoHTTPServer:
     return NeutrinoHTTPServer(
         (host, port), NeutrinoHandler, gen=gen, default_effort=default_effort,
         default_max_tokens=default_max_tokens, api_key=api_key,
         queue_timeout=queue_timeout, cors_origin=cors_origin, log_json=log_json,
         max_body_bytes=max_body_bytes, max_new_ceiling=max_new_ceiling,
-        client_timeout=client_timeout)
+        client_timeout=client_timeout, max_request_threads=max_request_threads)
 
 
 class ConfigError(Exception):
@@ -2358,6 +2533,9 @@ def _load_config(path: Path, explicit: bool) -> dict:
     for k, v in data.items():
         if k != "server":
             cfg[k] = v
+    unknown = sorted(set(cfg.keys()) - ALLOWED_CONFIG_KEYS)
+    if unknown:
+        raise ConfigError(f"unknown config key(s): {', '.join(unknown)}")
     return cfg
 
 
@@ -2427,6 +2605,10 @@ def resolve_settings(args) -> None:
     args.backend = _pick(args, "backend", None, cfg, "backend", "auto", _cfg_str)
     if args.backend not in ("cpu", "vulkan", "auto"):
         raise ConfigError("backend must be one of cpu, vulkan, auto")
+    args.kv_mode = _pick(args, "kv_mode", "NEUTRINO_KV_MODE", cfg, "kv_mode", "k4v2", _cfg_str)
+    if args.kv_mode not in ("k4v2", "fp16"):
+        raise ConfigError("kv_mode must be one of k4v2, fp16")
+    os.environ["N2_KV_MODE"] = args.kv_mode
 
     if cmd in ("chat", "serve"):
         effort_raw = _pick(args, "effort", None, cfg, "effort", "medium", _cfg_str)
@@ -2486,6 +2668,10 @@ def resolve_settings(args) -> None:
                                     60.0, _cfg_float)
         if args.client_timeout <= 0:
             raise ConfigError("client_timeout must be > 0")
+        args.max_request_threads = _pick(args, "max_request_threads", None, cfg,
+                                         "max_request_threads", 32, _cfg_int)
+        if not (1 <= args.max_request_threads <= 512):
+            raise ConfigError("max_request_threads must be in 1..512")
 
 
 def _warmup_generator(gen: Generator, tok: NeutrinoTokenizer) -> None:
@@ -2509,7 +2695,8 @@ def cmd_serve(args):
         api_key=args.api_key, queue_timeout=args.queue_timeout,
         cors_origin=args.cors_origin, log_json=args.log_json,
         max_body_bytes=args.max_body_bytes, max_new_ceiling=args.max_new_ceiling,
-        client_timeout=args.client_timeout)
+        client_timeout=args.client_timeout,
+        max_request_threads=getattr(args, "max_request_threads", 32))
     stop_requested = threading.Event()
 
     def handle_signal(signum, frame):
@@ -2549,7 +2736,11 @@ def cmd_serve(args):
                 pass
         if gen._lock.acquire(timeout=10.0):
             gen._lock.release()
-        eng.close()
+            eng.close()
+        else:
+            sys.stderr.write("[neutrino] warning: generation still active at shutdown; "
+                             "leaving engine allocated to avoid use-after-free\n")
+            sys.stderr.flush()
 
 
 def cmd_bench(args):
@@ -2596,6 +2787,9 @@ def build_parser() -> argparse.ArgumentParser:
                         help="CPU worker threads (default 4)")
     common.add_argument("--backend", default=None, choices=["cpu", "vulkan", "auto"],
                         help="inference backend (default auto)")
+    common.add_argument("--kv-mode", default=None, choices=["k4v2", "fp16"],
+                        help="Vulkan KV cache mode: k4v2 compressed (default) or fp16 A/B "
+                             "(env NEUTRINO_KV_MODE; fp16 global KV does not fit 131K on 14 GiB)")
 
     c = sub.add_parser("chat", parents=[common],
                        help="run a single chat completion", description="Run a single chat completion.")
@@ -2638,7 +2832,9 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--max-new-ceiling", type=int, default=None,
                    help="optional cap on client max_tokens/max_completion_tokens")
     s.add_argument("--client-timeout", type=float, default=None,
-                   help="socket read/write timeout in seconds (default 60)")
+                   help="socket read/write timeout / body deadline in seconds (default 60)")
+    s.add_argument("--max-request-threads", type=int, default=None,
+                   help="maximum concurrent HTTP request handler threads (default 32)")
     s.add_argument("--warmup", action="store_true",
                    help="run one tiny model step before reporting ready")
     s.set_defaults(func=cmd_serve)

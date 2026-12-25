@@ -15,8 +15,12 @@ int main(int argc, char** argv) {
   uint32_t nfill = argc > 2 ? std::atoi(argv[2]) : 0;
   uint32_t ndec = argc > 3 ? std::atoi(argv[3]) : 10;
   uint32_t start_pos = argc > 4 ? std::atoi(argv[4]) : 0;
+  if (max_seq < 2 || max_seq > 1048576u) { std::printf("invalid ctx %u (allowed 2..1048576)\n", max_seq); return 2; }
+  if (ndec == 0) { std::printf("ndec must be >= 1\n"); return 2; }
   FV51Weights w; std::string err;
-  if (!w.load("/home/johann/Projects/neutrino-linux/models/neutrino-2-mac.weights", err)) { std::printf("load: %s\n", err.c_str()); return 1; }
+  const char* env_w = std::getenv("NEUTRINO_WEIGHTS");
+  std::string wp = env_w ? env_w : "models/neutrino-2-mac.weights";
+  if (!w.load(wp, err)) { std::printf("load: %s\n", err.c_str()); return 1; }
   VulkanBackend vk;
   if (!vk.init(w, err)) { std::printf("vk init: %s\n", err.c_str()); return 1; }
   auto g0 = std::chrono::steady_clock::now();
@@ -28,6 +32,13 @@ int main(int argc, char** argv) {
     if (!vk.graph_step(w, tok, pos, logits.data(), err)) { std::printf("step: %s\n", err.c_str()); std::exit(1); }
   };
   uint32_t pos = start_pos;
+  uint32_t warmup = 2;
+  if (uint64_t(pos) + nfill + warmup + ndec > max_seq) warmup = 0;
+  if (uint64_t(pos) + nfill + warmup + ndec > max_seq) {
+    std::printf("context overflow: start_pos=%u nfill=%u warmup=%u ndec=%u > max_seq=%u\n",
+                pos, nfill, warmup, ndec, max_seq);
+    return 2;
+  }
   // fill context (prefill)
   auto p0 = std::chrono::steady_clock::now();
   for (uint32_t i = 0; i < nfill; ++i) step(100 + (i % 50), pos++);
@@ -35,7 +46,7 @@ int main(int argc, char** argv) {
   if (nfill) std::printf("prefill %u tokens: %.2f s -> %.2f tok/s (gpu last %.1f ms)\n", nfill,
       std::chrono::duration<double>(p1-p0).count(), nfill / std::chrono::duration<double>(p1-p0).count(), vk.graph_last_step_ms());
   // warmup
-  for (uint32_t i = 0; i < 2; ++i) step(7, pos++);
+  for (uint32_t i = 0; i < warmup; ++i) step(7, pos++);
   auto d0 = std::chrono::steady_clock::now();
   std::vector<double> each;
   for (uint32_t i = 0; i < ndec; ++i) { step(7 + (i % 3), pos++); each.push_back(vk.graph_last_step_ms()); }

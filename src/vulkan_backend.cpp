@@ -180,6 +180,7 @@ struct VulkanBackend::Impl {
   uint32_t mem_type = ~0u;
   uint64_t max_alloc = 0;
   uint64_t max_storage_range = 0;
+  bool graph_features_ok = false;
   std::string dev_name;
   std::string info;
   uint64_t weight_bytes = 0;
@@ -276,6 +277,7 @@ struct VulkanBackend::Impl {
     pci.stage.pName = "main";
     pci.layout = pl;
     if (vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &pci, nullptr, &pipe) != VK_SUCCESS) {
+      vkDestroyShaderModule(device, mod, nullptr);
       err = "vkCreateComputePipelines failed";
       return false;
     }
@@ -469,6 +471,7 @@ struct VulkanBackend::Impl {
     VkPhysicalDeviceFeatures2 f2q{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
     f2q.pNext = &have16;
     vkGetPhysicalDeviceFeatures2(phys, &f2q);
+    graph_features_ok = have16.storageBuffer16BitAccess && havef16.shaderFloat16;
     VkPhysicalDevice16BitStorageFeatures en16{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES};
     en16.storageBuffer16BitAccess = have16.storageBuffer16BitAccess ? VK_TRUE : VK_FALSE;
     en16.uniformAndStorageBuffer16BitAccess = have16.uniformAndStorageBuffer16BitAccess ? VK_TRUE : VK_FALSE;
@@ -608,8 +611,16 @@ struct VulkanBackend::Impl {
       const void* key;
     };
     std::vector<Plan> plans;
+    if (max_storage_range < 64ULL * 1024 * 1024) {
+      err = "Vulkan maxStorageBufferRange too small (need >= 64 MiB)";
+      return false;
+    }
     uint64_t cap = std::min<uint64_t>(1500000000ULL, max_storage_range - 65536ULL);
-    if (max_alloc && cap > max_alloc - 65536ULL) cap = max_alloc - 65536ULL;
+    if (max_alloc < 64ULL * 1024 * 1024) {
+      err = "Vulkan maxMemoryAllocationSize too small (need >= 64 MiB)";
+      return false;
+    }
+    if (cap > max_alloc - 65536ULL) cap = max_alloc - 65536ULL;
     if (cap < 64ULL * 1024 * 1024) {
       err = "Vulkan max allocation size too small for weight chunks";
       return false;
@@ -619,6 +630,10 @@ struct VulkanBackend::Impl {
       const TensorView* tv = w.find(name);
       if (!tv) {
         err = std::string("missing GPU tensor: ") + name;
+        return false;
+      }
+      if (tv->nbytes > cap) {
+        err = std::string("tensor too large for Vulkan storage buffer chunk: ") + name;
         return false;
       }
       uint64_t off = used.empty() ? 0 : align_up(used.back(), 64);
@@ -753,10 +768,11 @@ struct VulkanBackend::Impl {
     VkPipelineLayout pl = VK_NULL_HANDLE;
     VkDescriptorPool pool = VK_NULL_HANDLE;
     VkPipeline pipes[GP_COUNT] = {};
-    VkDescriptorSet sets[4] = {};
+    std::vector<VkDescriptorSet> sets;
     VkBuffer s_buf = VK_NULL_HANDLE, kv_buf = VK_NULL_HANDLE, st_buf = VK_NULL_HANDLE;
     VkDeviceMemory s_mem = VK_NULL_HANDLE, kv_mem = VK_NULL_HANDLE, st_mem = VK_NULL_HANDLE;
     uint8_t* s_map = nullptr;
+    uint8_t* kv_map = nullptr;
     float* st_map = nullptr;
     uint64_t s_size = 0, kv_size = 0, st_size = 0;
     uint32_t max_seq = 0, max_chunks = 0;
@@ -780,6 +796,7 @@ struct VulkanBackend::Impl {
     const int bench_skip = 0;
     const int bench_f = 0;
     bool compress_kv = true;
+    bool device_lost = false;
 
     static uint32_t slot_to_phys(uint32_t slot) {
       if (slot < 24) return slot;
@@ -863,6 +880,32 @@ struct VulkanBackend::Impl {
 
     bool init(Impl* owner, const FV51Weights& w, uint32_t ms, std::string& err) {
       im = owner;
+      if (!im->graph_features_ok) {
+        err = "Vulkan device lacks shaderFloat16/storageBuffer16BitAccess required by the full graph";
+        return false;
+      }
+      if (ms < 2) { err = "max_seq must be >= 2"; return false; }
+      if (ms > 1048576u) { err = "max_seq too large (limit 1048576)"; return false; }
+      VkPhysicalDeviceSubgroupProperties subp{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES};
+      VkPhysicalDeviceProperties2 pp2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+      pp2.pNext = &subp;
+      vkGetPhysicalDeviceProperties2(im->phys, &pp2);
+      if (subp.subgroupSize != 32u ||
+          (subp.supportedStages & VK_SHADER_STAGE_COMPUTE_BIT) == 0u ||
+          (subp.supportedOperations & VK_SUBGROUP_FEATURE_ARITHMETIC_BIT) == 0u) {
+        err = "full graph requires Vulkan compute subgroupSize 32 with subgroup arithmetic (got " +
+              std::to_string(subp.subgroupSize) + ")";
+        return false;
+      }
+      if (pp2.properties.limits.maxComputeSharedMemorySize < 32768u ||
+          pp2.properties.limits.maxComputeWorkGroupInvocations < 256u) {
+        err = "Vulkan device compute limits too small for the full graph (need 32 KiB shared, 256 invocations)";
+        return false;
+      }
+      if (im->chunks.size() > 32) {
+        err = "too many weight chunks for graph descriptor pool";
+        return false;
+      }
       if (const char* km = std::getenv("N2_KV_MODE")) {
         if (std::string(km) == "fp16") compress_kv = false;
       }
@@ -895,9 +938,9 @@ struct VulkanBackend::Impl {
         err = "graph vkCreatePipelineLayout failed";
         return false;
       }
-      VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 64};
+      VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 512};
       VkDescriptorPoolCreateInfo dpci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-      dpci.maxSets = 8;
+      dpci.maxSets = 64;
       dpci.poolSizeCount = 1;
       dpci.pPoolSizes = &ps;
       if (vkCreateDescriptorPool(im->device, &dpci, nullptr, &pool) != VK_SUCCESS) {
@@ -930,16 +973,17 @@ struct VulkanBackend::Impl {
       // Scratch layout + small weight packing.
       // ---------------------------------------------------------------
       std::vector<uint8_t> stage;
-      uint32_t cur = 196608u;  // reserve 0..192KiB for cb32 at 64 and cb128 at 32896
+      uint64_t cur = 196608ull;  // reserve 0..192KiB for cb32 at 64 and cb128 at 32896
       struct CopyRec { uint32_t off; const void* src; size_t bytes; };
       std::vector<CopyRec> copies;
+      bool layout_ok = true;
       auto alloc_bytes = [&](size_t bytes, uint32_t align = 64) -> uint32_t {
-        cur = (cur + align - 1u) & ~(align - 1u);
-        uint32_t r = cur;
-        uint64_t nxt = uint64_t(cur) + bytes;
-        if (nxt > 0xF0000000ULL) return 0;
-        cur = static_cast<uint32_t>(nxt);
-        return r;
+        cur = (cur + align - 1ull) & ~(uint64_t(align) - 1ull);
+        uint64_t r = cur;
+        uint64_t nxt = cur + bytes;
+        if (nxt > 0xF0000000ULL) { layout_ok = false; return 0; }
+        cur = nxt;
+        return static_cast<uint32_t>(r);
       };
       auto add_raw = [&](const void* ptr, size_t bytes, uint32_t align = 64) -> uint32_t {
         if (!ptr) return 0;
@@ -1084,8 +1128,15 @@ struct VulkanBackend::Impl {
       o_dnrot = alloc_bytes(8u * 1152u * 4u);
       o_dnout = alloc_bytes(8u * 2u * 2304u * 4u);
       o_headraw = alloc_bytes((98304u + 4u * 101696u + 58u) * 4u);
-      if (!o_headraw) { err = "graph scratch layout overflow"; return false; }
+      if (!o_headraw || !layout_ok || cur > 0xF0000000ULL) {
+        err = "graph scratch layout overflow or allocation failure";
+        return false;
+      }
       s_size = (uint64_t(cur) + 4095ull) & ~4095ull;
+      if (s_size > im->max_storage_range || s_size > im->max_alloc) {
+        err = "graph scratch size exceeds Vulkan buffer limits";
+        return false;
+      }
 
       // KV big buffer per pass: local passes store fp16 (1152 slots), global
       // passes store compact per-token quantized K4/V2 (800 bytes/token).
@@ -1100,9 +1151,18 @@ struct VulkanBackend::Impl {
         plocal[s] = local;
         pstate[s] = s * 19968u;
         byte_cursor += uint64_t(pcap[s]) * ((!local && comp) ? 800ull : 4096ull);
+        if (byte_cursor > 0xFFFFFFFCull) {
+          err = "KV layout exceeds 32-bit shader offsets (reduce max_seq)";
+          return false;
+        }
       }
       kv_size = byte_cursor;
       st_size = uint64_t(48u) * 19968u * sizeof(float);
+      if (kv_size > im->max_storage_range || kv_size > im->max_alloc ||
+          st_size > im->max_storage_range || st_size > im->max_alloc) {
+        err = "graph KV/states size exceeds Vulkan buffer limits";
+        return false;
+      }
 
       VkBufferUsageFlags usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
       uint8_t* p = nullptr;
@@ -1119,6 +1179,9 @@ struct VulkanBackend::Impl {
         for (size_t i = 0; i < 16384u * 4u; ++i) dst128[i] = static_cast<fp16_t>(src128[i]);
       }
       if (!im->create_buf(static_cast<size_t>(kv_size), usage, kv_buf, kv_mem, &p, err, false)) return false;
+      kv_map = p;
+      std::memset(kv_map, 0, static_cast<size_t>(kv_size));
+      p = nullptr;
       if (!im->create_buf(static_cast<size_t>(st_size), usage, st_buf, st_mem, &p, err, false)) return false;
       st_map = reinterpret_cast<float*>(p);
       std::memset(st_map, 0, static_cast<size_t>(st_size));
@@ -1129,7 +1192,8 @@ struct VulkanBackend::Impl {
       ai.descriptorPool = pool;
       ai.descriptorSetCount = 1;
       ai.pSetLayouts = layouts;
-      for (size_t i = 0; i < im->chunks.size() && i < 4; ++i) {
+      sets.resize(im->chunks.size());
+      for (size_t i = 0; i < im->chunks.size(); ++i) {
         if (vkAllocateDescriptorSets(im->device, &ai, &sets[i]) != VK_SUCCESS) {
           err = "graph vkAllocateDescriptorSets failed";
           return false;
@@ -1178,7 +1242,9 @@ struct VulkanBackend::Impl {
     }
 
     void reset() {
+      if (im && im->device != VK_NULL_HANDLE) vkDeviceWaitIdle(im->device);
       if (st_map) std::memset(st_map, 0, static_cast<size_t>(st_size));
+      if (kv_map) std::memset(kv_map, 0, static_cast<size_t>(kv_size));
     }
 
     void run_layer(uint32_t phys, uint32_t slot, bool has_mg, uint32_t msg_idx,
@@ -1356,6 +1422,14 @@ struct VulkanBackend::Impl {
     uint32_t kv_nf5_mask = 0;
 
     bool step(const FV51Weights& w, uint32_t token_id, uint32_t pos, float* logits_out, std::string& err) {
+      if (device_lost) {
+        err = "Vulkan device lost; recreate the engine or reboot";
+        return false;
+      }
+      if (pos >= max_seq) {
+        err = "position exceeds max_seq (" + std::to_string(pos) + " >= " + std::to_string(max_seq) + ")";
+        return false;
+      }
       // CPU embedding lookup + embed norm.
       static thread_local std::vector<float> emb;
       emb.resize(2304);
@@ -1418,12 +1492,27 @@ struct VulkanBackend::Impl {
       vkResetFences(im->device, 1, &im->fence);
       auto t0 = std::chrono::steady_clock::now();
       if (vkQueueSubmit(im->queue, 1, &si, im->fence) != VK_SUCCESS) { err = "vkQueueSubmit failed"; return false; }
-      while (vkGetFenceStatus(im->device, im->fence) == VK_NOT_READY) {
-        // busy poll; low-latency on unified memory
+      VkResult fst = vkGetFenceStatus(im->device, im->fence);
+      uint32_t spin = 0;
+      while (fst == VK_NOT_READY) {
+        // Short spin (low-latency on unified memory) with a bounded timeout so a
+        // wedged GPU/driver surfaces as an error instead of hanging forever.
+        if ((++spin & 0x3ffffu) == 0u) {
+          if (std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() > 120.0) {
+            device_lost = true;
+            err = "Vulkan fence timeout (GPU may be wedged; try rebooting if Vulkan device is lost)";
+            return false;
+          }
+        }
+        fst = vkGetFenceStatus(im->device, im->fence);
       }
-      if (vkGetFenceStatus(im->device, im->fence) != VK_SUCCESS) {
-        if (vkWaitForFences(im->device, 1, &im->fence, VK_TRUE, UINT64_MAX) != VK_SUCCESS) {
-          err = "vkWaitForFences failed";
+      if (fst != VK_SUCCESS) {
+        fst = vkWaitForFences(im->device, 1, &im->fence, VK_TRUE, 5000000000ULL);
+        if (fst != VK_SUCCESS) {
+          if (fst == VK_ERROR_DEVICE_LOST) device_lost = true;
+          err = (fst == VK_ERROR_DEVICE_LOST)
+                    ? "Vulkan device lost (Aurora GPU fault); reboot required"
+                    : "vkWaitForFences failed";
           return false;
         }
       }
@@ -1466,9 +1555,16 @@ struct VulkanBackend::Impl {
   Graph* graph = nullptr;
 
   bool graph_init(const FV51Weights& w, uint32_t max_seq, std::string& err) {
-    if (graph) return true;
+    if (graph) {
+      if (graph->max_seq != max_seq) {
+        err = "graph already initialized with a different max_seq";
+        return false;
+      }
+      return true;
+    }
     graph = new Graph();
     if (!graph->init(this, w, max_seq, err)) {
+      graph->destroy(this);
       delete graph;
       graph = nullptr;
       return false;
@@ -1543,6 +1639,8 @@ void VulkanBackend::shutdown() {
   out_map_ = nullptr;
   ok_ = false;
   weight_bytes_ = 0;
+  graph_ok_ = false;
+  graph_info_.clear();
 }
 
 const VulkanBackend::GpuSpan* VulkanBackend::span_of(const void* host_ptr, std::string& err) const {

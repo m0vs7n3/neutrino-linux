@@ -33,7 +33,9 @@ float ldfw(uint off) { return uintBitsToFloat(w[off >> 2]); }
 float reduce128(uint tid, float v) {
   red[tid] = v; barrier();
   for (uint stp = 64u; stp > 0u; stp >>= 1) { if (tid < stp) red[tid] += red[tid + stp]; barrier(); }
-  return red[0];
+  float r = red[0];
+  barrier();
+  return r;
 }
 void main() {
   uint tid = gl_LocalInvocationID.x;

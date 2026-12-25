@@ -13,7 +13,7 @@
 
 [Unit]
 Description=Neutrino-2 OpenAI-compatible API server
-Documentation=file://%h/Projects/neutrino-linux/docs/api.md
+Documentation=https://github.com/m0vs7n3/neutrino-linux#readme
 After=network.target
 
 [Service]

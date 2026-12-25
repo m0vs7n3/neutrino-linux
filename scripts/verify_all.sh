@@ -1,39 +1,65 @@
 #!/bin/sh
-# Runs the offline verification suite. By default skips real-weight GPU tests
-# if Vulkan is unavailable/wedged; pass RUN_VULKAN=1 on a healthy Aurora GPU.
+# Offline + optional real-weight verification suite.
+# Default runs fast CPU-only tests (no model weights needed for kernel/frontend/fuzz/harness).
+# Env flags:
+#   RUN_VULKAN=1  real-weight GPU parity + graph benchmarks (healthy Aurora GPU, one model process)
+#   RUN_FULL=1    slow real-generation server tests (loads model on CPU)
 set -eu
-ROOT="/home/johann/Projects/neutrino-linux"
-PY="$ROOT/.venv/bin/python"
+ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 cd "$ROOT"
+JOBS="${JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)}"
+PY="${ROOT}/.venv/bin/python"
+if [ ! -x "$PY" ]; then PY="$(command -v python3)"; fi
+WEIGHTS="${NEUTRINO_WEIGHTS:-$ROOT/models/neutrino-2-mac.weights}"
 
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release >/dev/null
-cmake --build build -j 6 >/dev/null
+cmake -S "$ROOT" -B "$ROOT/build" -G Ninja -DCMAKE_BUILD_TYPE=Release >/dev/null
+cmake --build "$ROOT/build" -j "$JOBS" >/dev/null
 
 echo "== synthetic kernels =="
-./build/test_kernels
+"$ROOT/build/test_kernels"
 
 echo "== frontend tests =="
 "$PY" tests/test_frontend.py
 
-echo "== server tests (fast) =="
-NEUTRINO_SKIP_SLOW=1 "$PY" tests/test_server.py
+echo "== fuzz/error-handling tests =="
+"$PY" tests/test_fuzz.py
 
-echo "== weights validation =="
-"$PY" tools/inspect_weights.py models/neutrino-2-mac.weights | tail -2
+echo "== security hardening tests =="
+"$PY" tests/test_security.py
 
-if [ "${RUN_VULKAN:-0}" = "1" ]; then
-  echo "== kernel parity (real weights) =="
-  ./build/test_vulkan models/neutrino-2-mac.weights
-  echo "== full graph parity (compressed KV) =="
-  ./build/test_graph models/neutrino-2-mac.weights
-  echo "== graph benchmarks =="
-  ./build/bench_graph 1024 0 10
-  ./build/bench_graph 131072 0 1 131070
-else
-  echo "(skipping GPU tests; set RUN_VULKAN=1 on a healthy Aurora GPU)"
+if [ -f tests/test_harness.py ]; then
+  echo "== test harness (fast, fake-engine) =="
+  "$PY" tests/test_harness.py --json docs/test-report.json
 fi
 
-echo "== slow real-generation server tests (CPU) =="
-"$PY" tests/test_server.py
+echo "== fast server tests =="
+NEUTRINO_SKIP_SLOW=1 "$PY" tests/test_server.py
+
+if [ -f "$WEIGHTS" ]; then
+  echo "== weights validation =="
+  "$PY" tools/inspect_weights.py "$WEIGHTS" | tail -2
+else
+  echo "(weights not found at $WEIGHTS; skipping inspect_weights)"
+fi
+
+if [ "${RUN_VULKAN:-0}" = "1" ]; then
+  if [ ! -f "$WEIGHTS" ]; then echo "RUN_VULKAN=1 requires $WEIGHTS" >&2; exit 2; fi
+  echo "== kernel parity (real weights) =="
+  "$ROOT/build/test_vulkan" "$WEIGHTS"
+  echo "== full graph parity (compressed KV tolerance) =="
+  "$ROOT/build/test_graph" "$WEIGHTS"
+  echo "== graph benchmarks =="
+  "$ROOT/build/bench_graph" 2048 0 10 0
+  "$ROOT/build/bench_graph" 131072 0 1 131067
+else
+  echo "(skipping GPU real-weight tests; set RUN_VULKAN=1 on a healthy Aurora GPU)"
+fi
+
+if [ "${RUN_FULL:-0}" = "1" ]; then
+  echo "== full server tests (real CPU generation) =="
+  "$PY" tests/test_server.py
+else
+  echo "(skipping slow real-generation server tests; set RUN_FULL=1 to run)"
+fi
 
 echo "All verification steps completed."

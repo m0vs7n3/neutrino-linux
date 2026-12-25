@@ -3,6 +3,14 @@
 All commands below were executed on the Apple M5 Arch Linux ARM / Aurora machine
 in this repository. No synthetic weights were used for the end-to-end results.
 
+> **Reading note:** sections 1–6 preserve the chronological evidence log,
+> including the pre-reboot Aurora firmware crash (§6.4) and earlier pre-compressed
+> / pre-optimization measurements. **§7 is the final post-reboot verification of
+> the current build and supersedes earlier performance, memory, and parity
+> numbers where they differ.** The canonical summary is
+> [`benchmarks.json`](benchmarks.json); build/usage instructions are in the
+> [README](../README.md).
+
 ## 1. Artifact and format validation
 
 ```text
@@ -282,14 +290,20 @@ including real CPU non-stream and live SSE generation `2+2 -> 4`) passes, and
 documented limitations (`/v1/responses` streaming 501, tool_choice enforcement,
 heuristic repetition stopping).
 
-### 6.6 Not met / deferred
+### 6.6 Not met / deferred (at the time of §6)
+
+> **Superseded:** after rebooting following the §6.4 GPU firmware crash, §7
+> re-ran the final build: the 8K needle test passed (exact `739184`), and the
+> final compressed-KV 1K prefill measured 25.46 tok/s. Speculative decoding
+> remains not implemented.
 
 - Speculative decoding with real `neutrino-2-draft-mac-v4.weights`: not
   implemented (gate NOT met).
 - 8K real needle test and full 16K/32K prefill runs: not completed due to the
-  GPU firmware crash; rerun after reboot.
-- Final compressed-KV build full 1K prefill timing: not re-measured; 25.24
-  tok/s was measured on the full graph just before compressed KV was enabled.
+  GPU firmware crash; rerun after reboot (§7).
+- Final compressed-KV build full 1K prefill timing: not re-measured at the time
+  of §6; 25.24 tok/s was measured on the full graph just before compressed KV
+  was enabled (final value in §7 is 25.46 tok/s).
 
 #### Manual curl evidence (CPU backend, port 8011, ctx 256)
 
@@ -396,3 +410,77 @@ Speculative decoding with the real `Neutrino-2-Draft` checkpoint is still not
 implemented; see `docs/draft_head.md` for the reverse-engineered spec. Exact
 Fermion `k4v2`/`k3v2` bitstream compatibility and a separate `k3v2` mode are
 also not implemented (`docs/compressed_kv.md` documents the difference).
+
+## 8. Final hardening & corrected position benchmarks (supersedes §7 position numbers)
+
+An independent swarm audit (security/UX critic, inference-correctness researcher,
+Vulkan stability researcher, QA harness engineer, docs editor) found and drove:
+- Fixed shared-memory reduction races in `g_attn_chunk.comp` (softmax max/denom
+  snapshot) and `g_attn_prep.comp` (`reduce128` trailing barrier); parity
+  numbers are unchanged/deterministic.
+- Added `pos >= max_seq` rejection in the graph step; `bench_graph` now
+  validates args, skips/rejects overflow, and scripts use `ctx-5` so warmups and
+  measured step stay below `max_seq`. KV is zeroed at graph init and reset.
+- Added Vulkan capability/limit checks (16-bit storage + shaderFloat16;
+  compute subgroup size 32 with arithmetic; 32 KiB shared/256 invocations;
+  scratch/KV sizes ≤ maxStorageBufferRange/maxAlloc; >4 weight chunks supported
+  via dynamic descriptor sets), partial-init cleanup, device-lost latch and
+  bounded fence timeout, and C ABI exception boundaries.
+- Hardened the HTTP server: bounded request threads (default 32,
+  `--max-request-threads`), absolute body-read deadline, strict chunked framing
+  (reject TE+CL, malformed sizes/CRLF/trailers), strict JSON (reject
+  NaN/Infinity/surrogates/nesting), non-ASCII-safe auth compare, message/content/
+  stop/tool limits, unknown-config-key rejection, log sanitization, thinking
+  budget 0 nudge, non-daemon handler join before engine close, self-contained
+  install with dependency check, `--kv-mode {k4v2,fp16}` and
+  `--max-request-threads` CLI flags.
+- Portability: CMake architecture flags for aarch64/x86_64, no hardcoded
+  `/home/johann` paths in scripts/tests/tools (except README clone example),
+  added MIT LICENSE + NOTICE, CONTRIBUTING, CHANGELOG, Makefile, GitHub CI,
+  download/bench/needle scripts.
+
+### 8.1 Corrected final benchmarks (valid positions, zeroed KV)
+
+```text
+$ .venv/bin/neutrino bench --backend vulkan --ctx 2048 --max-tokens 8 --no-thinking \
+    "$(python3 -c "print('The quick brown fox jumps over the lazy dog. '*82)")"
+prefill: 1019 tokens in 40.601s -> 25.10 tok/s
+decode:  8 tokens in 0.297s -> 26.92 tok/s
+```
+(Repeated runs ranged ~25.1–25.5 tok/s prefill; CPU background load affects the
+CPU-side recording/logits work.)
+
+`./build/bench_graph <ctx> 0 1 $((ctx-5))` (three runs each, valid decode
+position = ctx-3, KV zeroed at init):
+```text
+ctx=16384 : 19.76 / 19.79 / 20.32 tok/s (48.0/48.6/47.5 ms) peak_rss 7748/7648/7631 MiB
+ctx=32768 : 16.58 / 16.89 / 17.67 tok/s (55.7/54.9/53.7 ms) peak_rss 8127/7830/8112 MiB
+ctx=65536 : 13.88 / 13.96 / 13.97 tok/s (69.9/67.9/69.7 ms) peak_rss 7810/8241/8613 MiB
+ctx=131072: 10.16 / 10.00 / 10.34 tok/s (97.1/97.9/95.9 ms) peak_rss 8652/9365/9223 MiB
+```
+KV sizes remain 246 / 380 / 580 / 980 MiB; all peak RSS values are below
+10 GiB; 131K KV is 980 MiB (<1.1 GiB). Earlier §7 numbers were captured with
+the old `ctx-2` script where warmups stepped to `pos >= max_seq`; they are
+superseded by the valid-position numbers above.
+
+### 8.2 Swarm harness / tests
+
+```text
+$ ./scripts/swarm_test.sh --json docs/test-report.json
+unit_kernels   PASS   all passed
+unit_frontend  PASS   frontend tests passed
+unit_fuzz      PASS   fuzz tests passed
+test_security  PASS   security hardening tests passed
+test_harness   PASS   6 passed, 0 failed, 3 skipped in 1.88s
+  adversarial_python  273 checks ok
+  http_fake_server    114 checks ok
+  portability           8 checks ok
+
+$ .venv/bin/python tests/test_harness.py --gpu
+  ... 7 passed, 0 failed, 2 skipped (gpu_graph PASS 4 checks)
+```
+Fast server suite (`NEUTRINO_SKIP_SLOW=1 tests/test_server.py`): 16 tests OK
+(2 skipped). Full server suite (real CPU generation + live SSE) previously
+16/16 OK (160.7 s). `tests/test_graph` and `tests/test_parity.py` values are
+unchanged by the race fixes (top-1 greedy matches; compressed-KV cosine
+0.9939–0.9995; fp16-KV A/B cosine ≥0.999989).
