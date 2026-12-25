@@ -290,3 +290,30 @@ heuristic repetition stopping).
   GPU firmware crash; rerun after reboot.
 - Final compressed-KV build full 1K prefill timing: not re-measured; 25.24
   tok/s was measured on the full graph just before compressed KV was enabled.
+
+#### Manual curl evidence (CPU backend, port 8011, ctx 256)
+
+Non-stream:
+```json
+{"id":"chatcmpl-a116f78ad6d34a4d8da1403a","object":"chat.completion","created":1798169303,"model":"neutrino-2","choices":[{"index":0,"message":{"role":"assistant","content":"4"},"finish_reason":"stop"}],"usage":{"prompt_tokens":46,"completion_tokens":2,"total_tokens":48},"fermion_stats":{"spec_active":false,"prefill_tok_s":0.794,"decode_tok_s":0.595}}
+```
+Live SSE:
+```text
+data: {"id":"chatcmpl-43331abe737d4b07b926b4ed","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"role":"assistant","content":""},"finish_reason":null}]}
+data: {"id":"chatcmpl-43331abe737d4b07b926b4ed","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":"4"},"finish_reason":null}]}
+data: {"id":"chatcmpl-43331abe737d4b07b926b4ed","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"stop","usage":{"prompt_tokens":46,"completion_tokens":2,"total_tokens":48}}]}
+data: [DONE]
+```
+`tests/test_server.py` full run: 16 tests, OK (160.7 s on CPU), including real
+non-stream and live-SSE generation.
+
+Fresh CPU real-weight coding prompt (greedy, max_tokens 24, clipped at token
+budget):
+```text
+```python
+def sum_squares(n):
+    return sum(i * i for i in range(
+```
+The earlier full coding and reasoning outputs in sections 2–3 remain valid
+real-weight generations from this checkout's CPU/Vulkan engines; a fresh full
+reasoning run was not completed after the GPU crash.
