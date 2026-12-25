@@ -1,12 +1,17 @@
 #include "kernels_cpu.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdlib>
 #include <cstdio>
 #include <cstring>
 #include <limits>
 #include <thread>
+
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#endif
 
 namespace n2 {
 
@@ -48,6 +53,56 @@ inline uint16_t hyb_hash(uint16_t c, uint16_t& h_out) {
   h_out = h;
   return p;
 }
+
+#if defined(__aarch64__)
+struct F16Tables16 {
+  uint8x16x2_t tab;
+  explicit F16Tables16(const float* levels) {
+    alignas(16) float16_t v[16];
+    for (int i = 0; i < 16; ++i) v[i] = static_cast<float16_t>(levels[i]);
+    tab = vld2q_u8(reinterpret_cast<const uint8_t*>(v));
+  }
+};
+
+struct F16Tables8 {
+  uint8x16_t lo, hi;
+  explicit F16Tables8(const float* levels) {
+    alignas(16) uint8_t l[16] = {0}, h[16] = {0};
+    for (int i = 0; i < 8; ++i) {
+      const float16_t v = static_cast<float16_t>(levels[i]);
+      uint16_t u;
+      std::memcpy(&u, &v, 2);
+      l[i] = static_cast<uint8_t>(u & 0xff);
+      h[i] = static_cast<uint8_t>(u >> 8);
+    }
+    lo = vld1q_u8(l);
+    hi = vld1q_u8(h);
+  }
+};
+
+struct F16Tables32 {
+  uint8x16x2_t lo, hi;
+  explicit F16Tables32(const float* levels) {
+    alignas(16) uint8_t l[32], h[32];
+    for (int i = 0; i < 32; ++i) {
+      const float16_t v = static_cast<float16_t>(levels[i]);
+      uint16_t u;
+      std::memcpy(&u, &v, 2);
+      l[i] = static_cast<uint8_t>(u & 0xff);
+      h[i] = static_cast<uint8_t>(u >> 8);
+    }
+    lo.val[0] = vld1q_u8(l);
+    lo.val[1] = vld1q_u8(l + 16);
+    hi.val[0] = vld1q_u8(h);
+    hi.val[1] = vld1q_u8(h + 16);
+  }
+};
+
+inline void fma8_f16(float32x4_t& a0, float32x4_t& a1, float16x8_t w, const float* xp) {
+  a0 = vfmaq_f32(a0, vcvt_f32_f16(vget_low_f16(w)), vld1q_f32(xp));
+  a1 = vfmaq_f32(a1, vcvt_high_f32_f16(w), vld1q_f32(xp + 4));
+}
+#endif
 
 }  // namespace
 
@@ -323,6 +378,10 @@ void sconv_dynamic_step(float* state3, const float* cur,
 void matvec_nf4_g128_rows(const uint8_t* pay, const fp16_t* sc, const float* x,
                           uint32_t row_begin, uint32_t row_end,
                           uint32_t in_dim, float* out) {
+#if defined(__aarch64__)
+  const F16Tables16 tbl(kNF4_H_F32);
+  const uint8x16_t nibble = vdupq_n_u8(15);
+#endif
   const uint32_t n_groups = in_dim / 128;
   for (uint32_t row = row_begin; row < row_end; ++row) {
     const uint32_t rb = row >> 5;
@@ -332,6 +391,26 @@ void matvec_nf4_g128_rows(const uint8_t* pay, const fp16_t* sc, const float* x,
       const uint32_t tile_idx = rb * n_groups + g;
       const uint8_t* tile = pay + static_cast<size_t>(tile_idx) * 2048 + r * 16;
       const float* xg = x + static_cast<size_t>(g) * 128;
+#if defined(__aarch64__)
+      float32x4_t a0 = vdupq_n_f32(0), a1 = a0, a2 = a0, a3 = a0;
+      const float* xp = xg;
+      for (uint32_t c = 0; c < 4; ++c) {
+        const uint8x16_t b = vld1q_u8(tile + c * 512);
+        const uint8x16_t lo = vandq_u8(b, nibble), hi = vshrq_n_u8(b, 4);
+        for (uint32_t half = 0; half < 2; ++half) {
+          const uint8x16_t code = half ? vzip2q_u8(lo, hi) : vzip1q_u8(lo, hi);
+          const uint8x16_t l = vqtbl1q_u8(tbl.tab.val[0], code);
+          const uint8x16_t h = vqtbl1q_u8(tbl.tab.val[1], code);
+          const float16x8_t p = vreinterpretq_f16_u8(vzip1q_u8(l, h));
+          const float16x8_t q = vreinterpretq_f16_u8(vzip2q_u8(l, h));
+          fma8_f16(a0, a1, p, xp);
+          fma8_f16(a2, a3, q, xp + 8);
+          xp += 16;
+        }
+      }
+      const float acc = vaddvq_f32(vaddq_f32(vaddq_f32(a0, a1), vaddq_f32(a2, a3)));
+      total += acc * load_f16(sc + static_cast<size_t>(tile_idx) * 32 + r);
+#else
       float acc = 0.0f;
       for (uint32_t c = 0; c < 4; ++c) {
         const uint8_t* cp = tile + c * 512;
@@ -346,6 +425,7 @@ void matvec_nf4_g128_rows(const uint8_t* pay, const fp16_t* sc, const float* x,
         }
       }
       total += acc * load_f16(sc + static_cast<size_t>(tile_idx) * 32 + r);
+#endif
     }
     out[row] = total;
   }
@@ -354,6 +434,13 @@ void matvec_nf4_g128_rows(const uint8_t* pay, const fp16_t* sc, const float* x,
 void matvec_nf5_g64_rows(const uint8_t* pay, const fp16_t* sc, const float* x,
                          uint32_t row_begin, uint32_t row_end,
                          uint32_t in_dim, float* out) {
+#if defined(__aarch64__)
+  const F16Tables32 tbl(kNF5_H_F32);
+  alignas(8) static const uint8_t kBitMask[8] = {1, 2, 4, 8, 16, 32, 64, 128};
+  const uint8x8_t bitmask = vld1_u8(kBitMask);
+  const uint8x8_t low_nibble = vdup_n_u8(15);
+  const uint8x8_t high_bit = vdup_n_u8(0x10);
+#endif
   const uint32_t n_groups = in_dim / 64;
   for (uint32_t row = row_begin; row < row_end; ++row) {
     const uint32_t rb = row >> 5;
@@ -363,6 +450,36 @@ void matvec_nf5_g64_rows(const uint8_t* pay, const fp16_t* sc, const float* x,
       const uint32_t tile_idx = rb * n_groups + g;
       const uint8_t* tile = pay + static_cast<size_t>(tile_idx) * 1280;
       const float* xg = x + static_cast<size_t>(g) * 64;
+#if defined(__aarch64__)
+      float32x4_t a0 = vdupq_n_f32(0), a1 = a0, a2 = a0, a3 = a0;
+      for (uint32_t c = 0; c < 2; ++c) {
+        const uint8_t* lo = tile + c * 512 + r * 16;
+        const uint32_t hw = load_u32(tile + 1024 + r * 8 + c * 4);
+        for (uint32_t w = 0; w < 4; w += 2) {
+          const uint32x2_t vpair = {load_u32(lo + w * 4), load_u32(lo + (w + 1) * 4)};
+          const uint8x8_t b8 = vreinterpret_u8_u32(vpair);
+          const uint8x8_t b_lo = vand_u8(b8, low_nibble);
+          const uint8x8_t b_hi = vshr_n_u8(b8, 4);
+          const uint8x8x2_t z = vzip_u8(b_lo, b_hi);
+          uint8x16_t codes = vcombine_u8(z.val[0], z.val[1]);
+          const uint8_t h0 = static_cast<uint8_t>((hw >> (w * 8)) & 0xffu);
+          const uint8_t h1 = static_cast<uint8_t>((hw >> ((w + 1) * 8)) & 0xffu);
+          const uint8x8_t hb0 = vand_u8(vtst_u8(vdup_n_u8(h0), bitmask), high_bit);
+          const uint8x8_t hb1 = vand_u8(vtst_u8(vdup_n_u8(h1), bitmask), high_bit);
+          codes = vorrq_u8(codes, vcombine_u8(hb0, hb1));
+          const uint8x16_t l = vqtbl2q_u8(tbl.lo, codes);
+          const uint8x16_t h = vqtbl2q_u8(tbl.hi, codes);
+          const uint8x16x2_t qz = vzipq_u8(l, h);
+          const float16x8_t p = vreinterpretq_f16_u8(qz.val[0]);
+          const float16x8_t q = vreinterpretq_f16_u8(qz.val[1]);
+          const float* xp = xg + c * 32 + w * 8;
+          fma8_f16(a0, a1, p, xp);
+          fma8_f16(a2, a3, q, xp + 8);
+        }
+      }
+      const float acc = vaddvq_f32(vaddq_f32(vaddq_f32(a0, a1), vaddq_f32(a2, a3)));
+      total += acc * load_f16(sc + static_cast<size_t>(tile_idx) * 32 + r);
+#else
       float acc = 0.0f;
       for (uint32_t c = 0; c < 2; ++c) {
         const uint8_t* lo = tile + c * 512 + r * 16;
@@ -378,6 +495,7 @@ void matvec_nf5_g64_rows(const uint8_t* pay, const fp16_t* sc, const float* x,
         }
       }
       total += acc * load_f16(sc + static_cast<size_t>(tile_idx) * 32 + r);
+#endif
     }
     out[row] = total;
   }
@@ -386,6 +504,19 @@ void matvec_nf5_g64_rows(const uint8_t* pay, const fp16_t* sc, const float* x,
 void matvec_nf3_g128_rows(const uint8_t* pay, const fp16_t* sc, const float* x,
                           uint32_t row_begin, uint32_t row_end,
                           uint32_t in_dim, float* out) {
+#if defined(__aarch64__)
+  const F16Tables8 tbl(kNF3_H_F32);
+  alignas(8) static const uint8_t kBitMask[8] = {1, 2, 4, 8, 16, 32, 64, 128};
+  const uint8x8_t bitmask = vld1_u8(kBitMask);
+  const uint8x8_t mask3 = vdup_n_u8(3);
+  // Precompute 8 lanes of 0/4 for each byte of the high-bit plane.
+  static const auto kBitTo4 = [] {
+    std::array<std::array<uint8_t, 8>, 256> t{};
+    for (int b = 0; b < 256; ++b)
+      for (int j = 0; j < 8; ++j) t[b][j] = ((b >> j) & 1) ? 4 : 0;
+    return t;
+  }();
+#endif
   const uint32_t n_groups = in_dim / 128;
   for (uint32_t row = row_begin; row < row_end; ++row) {
     const uint32_t rb = row >> 5;
@@ -395,6 +526,39 @@ void matvec_nf3_g128_rows(const uint8_t* pay, const fp16_t* sc, const float* x,
       const uint32_t tile_idx = rb * n_groups + g;
       const uint8_t* tile = pay + static_cast<size_t>(tile_idx) * 1536;
       const float* xg = x + static_cast<size_t>(g) * 128;
+#if defined(__aarch64__)
+      const uint8_t* lo0 = tile + r * 16;
+      const uint8_t* lo1 = tile + 512 + r * 16;
+      const uint8_t* hip = tile + 1024 + r * 16;
+      float32x4_t a0 = vdupq_n_f32(0), a1 = a0, a2 = a0, a3 = a0;
+      for (uint32_t w = 0; w < 8; ++w) {
+        const uint32_t lv = load_u32(w < 4 ? lo0 + w * 4 : lo1 + (w - 4) * 4);
+        const uint32_t hw = (load_u32(hip + (w >> 1) * 4) >> ((w & 1) * 16)) & 0xFFFFu;
+        const uint32x2_t vpair = {lv, 0u};
+        const uint8x8_t b8 = vreinterpret_u8_u32(vpair);
+        const uint8x8_t nl = vand_u8(b8, vdup_n_u8(15));
+        const uint8x8_t nh = vshr_n_u8(b8, 4);
+        const uint8x8x2_t nz = vzip_u8(nl, nh);
+        const uint8x8_t nibs = nz.val[0];
+        const uint8x8_t even2 = vand_u8(nibs, mask3);
+        const uint8x8_t odd2 = vshr_n_u8(nibs, 2);
+        const uint8x8x2_t ez = vzip_u8(even2, odd2);
+        uint8x16_t codes = vcombine_u8(ez.val[0], ez.val[1]);
+        const uint8x8_t hlo = vld1_u8(kBitTo4[hw & 0xffu].data());
+        const uint8x8_t hhi = vld1_u8(kBitTo4[(hw >> 8) & 0xffu].data());
+        codes = vorrq_u8(codes, vcombine_u8(hlo, hhi));
+        const uint8x16_t l = vqtbl1q_u8(tbl.lo, codes);
+        const uint8x16_t h = vqtbl1q_u8(tbl.hi, codes);
+        const uint8x16x2_t qz = vzipq_u8(l, h);
+        const float16x8_t p = vreinterpretq_f16_u8(qz.val[0]);
+        const float16x8_t q = vreinterpretq_f16_u8(qz.val[1]);
+        const float* xp = xg + w * 16;
+        fma8_f16(a0, a1, p, xp);
+        fma8_f16(a2, a3, q, xp + 8);
+      }
+      const float acc = vaddvq_f32(vaddq_f32(vaddq_f32(a0, a1), vaddq_f32(a2, a3)));
+      total += acc * load_f16(sc + static_cast<size_t>(tile_idx) * 32 + r);
+#else
       uint32_t lo[8];
       for (uint32_t w = 0; w < 4; ++w) {
         lo[w] = load_u32(tile + r * 16 + w * 4);
@@ -417,6 +581,7 @@ void matvec_nf3_g128_rows(const uint8_t* pay, const fp16_t* sc, const float* x,
         }
       }
       total += acc * load_f16(sc + static_cast<size_t>(tile_idx) * 32 + r);
+#endif
     }
     out[row] = total;
   }

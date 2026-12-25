@@ -32,6 +32,11 @@ if [ -f tests/test_harness.py ]; then
   "$PY" tests/test_harness.py --json build/test-report.json
 fi
 
+if [ -f scripts/deep_test.sh ]; then
+  echo "== deep offline regression suite =="
+  ./scripts/deep_test.sh
+fi
+
 echo "== fast server tests =="
 NEUTRINO_SKIP_SLOW=1 "$PY" tests/test_server.py
 

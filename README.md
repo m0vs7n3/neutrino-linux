@@ -69,8 +69,9 @@ machine above; see [Performance](#performance) and
 Machine notes: the reference machine has **14 GiB unified memory**; run **only
 one model process at a time**. The checkpoint is distributed by Fermion
 Research for `FermionResearch/Neutrino-2` under the Fermion Community License
-(see [`NOTICE`](NOTICE)); weights are not covered by this repo's MIT license
-and are not redistributed here.
+1.1 (full text in [`MODEL_LICENSE.md`](MODEL_LICENSE.md); see also
+[`NOTICE`](NOTICE)). Weights are not covered by this repo's MIT license and
+are not redistributed here.
 
 ## Quickstart
 
@@ -643,19 +644,27 @@ symptoms, error strings, and fixes.
 
 ## License and attribution
 
+**Powered by Neutrino, Fermion Research.**
+
 - **Original source code** in this repository is released under the **MIT
   License** — see [`LICENSE`](LICENSE).
-- **Model weights** (`neutrino-2-mac.weights`) are **not redistributed here**
-  and are subject to the **Fermion Community License 1.1** (personal local
-  execution on hardware you own). Obtain them from Fermion Research's
-  distribution for `FermionResearch/Neutrino-2`.
-- **Bundled tokenizer/chat-template assets** in `assets/tokenizer/` are
-  byte-identical copies of files distributed with the model for checkpoint
-  compatibility; review the model license before redistributing them.
+- **Model weights** (`neutrino-2-mac.weights`) are **not redistributed here**.
+  They are published by Fermion Research under the **Fermion Community License
+  1.1** (full text: [`MODEL_LICENSE.md`](MODEL_LICENSE.md)); free use covers
+  the personal, research/education, small-organisation and evaluation cases
+  defined in that license, while other commercial use requires a license from
+  Fermion. Obtain weights from `FermionResearch/Neutrino-2`.
+- **Bundled assets** in `assets/tokenizer/` are model materials governed by the
+  Fermion Community License 1.1, not MIT: `tokenizer.json` is unchanged;
+  `chat_template.jinja` changes the default identity string to “a model by
+  Fermion Research”; `config.json` changes `architectures` to
+  `Neutrino2ForCausalLM` and removes `vocab_size`, `max_position_embeddings`
+  and `library_name`. Changes are also listed in [`NOTICE`](NOTICE).
 - Neutrino-2 derives from Thinking Machines Lab's **Inkling-2-Mini**
-  (Apache-2.0).
+  (Apache-2.0; copy in [`third_party/Apache-2.0.txt`](third_party/Apache-2.0.txt)).
 - This project is an independent Linux runtime and is **not affiliated with or
-  endorsed by Fermion Research**. See [`NOTICE`](NOTICE) for details.
+  endorsed by Fermion Research**. See [`NOTICE`](NOTICE) for the upstream
+  notice and details.
 
 Related docs: [Architecture](docs/architecture.md) ·
 [API reference](docs/api.md) · [Troubleshooting](docs/troubleshooting.md) ·

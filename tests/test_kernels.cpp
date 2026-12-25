@@ -121,6 +121,103 @@ static void test_nf4() {
   std::printf("nf4: ok (maxdiff %.2e)\n", max_abs_diff(got, ref));
 }
 
+static std::vector<float> ref_nf5(const uint8_t* pay, const fp16_t* sc, const std::vector<float>& x,
+                                  uint32_t out_dim, uint32_t in_dim) {
+  uint32_t ng = in_dim / 64;
+  std::vector<float> out(out_dim, 0.0f);
+  for (uint32_t row = 0; row < out_dim; ++row) {
+    uint32_t rb = row / 32, r = row % 32;
+    float total = 0.0f;
+    for (uint32_t g = 0; g < ng; ++g) {
+      uint32_t tile = rb * ng + g;
+      const uint8_t* tp = pay + (size_t)tile * 1280;
+      float acc = 0.0f;
+      for (uint32_t c = 0; c < 2; ++c) {
+        const uint8_t* lo = tp + c * 512 + r * 16;
+        uint32_t hw;
+        std::memcpy(&hw, tp + 1024 + r * 8 + c * 4, 4);
+        for (uint32_t w = 0; w < 4; ++w) {
+          uint32_t v;
+          std::memcpy(&v, lo + w * 4, 4);
+          uint32_t hbyte = (hw >> (w * 8)) & 0xff;
+          for (uint32_t j = 0; j < 8; ++j) {
+            uint32_t code = ((v >> (4 * j)) & 15u) | (((hbyte >> j) & 1u) << 4);
+            acc += kNF5_H_F32[code] * x[g * 64 + c * 32 + w * 8 + j];
+          }
+        }
+      }
+      total += acc * (float)sc[tile * 32 + r];
+    }
+    out[row] = total;
+  }
+  return out;
+}
+
+static void test_nf5() {
+  const uint32_t out_dim = 64, in_dim = 128, ng = in_dim / 64;
+  std::mt19937 rng(456);
+  std::vector<uint8_t> pay((out_dim / 32) * ng * 1280);
+  for (auto& b : pay) b = rng() & 0xff;
+  std::vector<fp16_t> sc((out_dim / 32) * ng * 32);
+  for (auto& s : sc) s = (fp16_t)(0.01f + (rng() % 100) * 0.001f);
+  std::vector<float> x(in_dim);
+  for (auto& v : x) v = ((int)(rng() % 2001) - 1000) * 0.001f;
+  std::vector<float> got(out_dim), ref = ref_nf5(pay.data(), sc.data(), x, out_dim, in_dim);
+  matvec_nf5_g64_rows(pay.data(), sc.data(), x.data(), 0, out_dim, in_dim, got.data());
+  CHECK(max_abs_diff(got, ref) < 1e-3f, "nf5 maxdiff %g", max_abs_diff(got, ref));
+  std::printf("nf5: ok (maxdiff %.2e)\n", max_abs_diff(got, ref));
+}
+
+static std::vector<float> ref_nf3(const uint8_t* pay, const fp16_t* sc, const std::vector<float>& x,
+                                  uint32_t out_dim, uint32_t in_dim) {
+  uint32_t ng = in_dim / 128;
+  std::vector<float> out(out_dim, 0.0f);
+  for (uint32_t row = 0; row < out_dim; ++row) {
+    uint32_t rb = row / 32, r = row % 32;
+    float total = 0.0f;
+    for (uint32_t g = 0; g < ng; ++g) {
+      uint32_t tile = rb * ng + g;
+      const uint8_t* tp = pay + (size_t)tile * 1536;
+      uint32_t lo[8], hi[4];
+      for (uint32_t w = 0; w < 4; ++w) {
+        std::memcpy(&lo[w], tp + r * 16 + w * 4, 4);
+        std::memcpy(&lo[4 + w], tp + 512 + r * 16 + w * 4, 4);
+        std::memcpy(&hi[w], tp + 1024 + r * 16 + w * 4, 4);
+      }
+      float acc = 0.0f;
+      for (uint32_t w = 0; w < 8; ++w) {
+        uint32_t hw = (hi[w >> 1] >> ((w & 1) * 16)) & 0xffffu;
+        for (uint32_t n = 0; n < 8; ++n) {
+          uint32_t nib = (lo[w] >> (4 * n)) & 15u;
+          uint32_t h2 = (hw >> (2 * n)) & 3u;
+          uint32_t ce = (nib & 3u) | ((h2 & 1u) << 2);
+          uint32_t co = ((nib >> 2) & 3u) | (((h2 >> 1) & 1u) << 2);
+          acc += kNF3_H_F32[ce] * x[g * 128 + w * 16 + 2 * n];
+          acc += kNF3_H_F32[co] * x[g * 128 + w * 16 + 2 * n + 1];
+        }
+      }
+      total += acc * (float)sc[tile * 32 + r];
+    }
+    out[row] = total;
+  }
+  return out;
+}
+
+static void test_nf3() {
+  const uint32_t out_dim = 64, in_dim = 256, ng = in_dim / 128;
+  std::mt19937 rng(789);
+  std::vector<uint8_t> pay((out_dim / 32) * ng * 1536);
+  for (auto& b : pay) b = rng() & 0xff;
+  std::vector<fp16_t> sc((out_dim / 32) * ng * 32);
+  for (auto& s : sc) s = (fp16_t)(0.01f + (rng() % 100) * 0.001f);
+  std::vector<float> x(in_dim);
+  for (auto& v : x) v = ((int)(rng() % 2001) - 1000) * 0.001f;
+  std::vector<float> got(out_dim), ref = ref_nf3(pay.data(), sc.data(), x, out_dim, in_dim);
+  matvec_nf3_g128_rows(pay.data(), sc.data(), x.data(), 0, out_dim, in_dim, got.data());
+  CHECK(max_abs_diff(got, ref) < 1e-3f, "nf3 maxdiff %g", max_abs_diff(got, ref));
+  std::printf("nf3: ok (maxdiff %.2e)\n", max_abs_diff(got, ref));
+}
+
 static void test_hyb_codes() {
   // r=4 tile: pack known 4-bit ring codes and verify generated windows.
   // Build a synthetic one-row-per-iteration bitstream with a simple pattern.
@@ -199,6 +296,8 @@ int main() {
   test_rmsnorm();
   test_block_res();
   test_nf4();
+  test_nf5();
+  test_nf3();
   test_hyb_codes();
   test_kv_ring_and_logscale();
   if (fails) {

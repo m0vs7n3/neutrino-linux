@@ -244,7 +244,7 @@ class NeutrinoTokenizer:
                 return re.sub(r"<\|[a-z0-9_]+\|>",
                               lambda m: f"[[{nonce}:{markers.append(m[0]) or len(markers) - 1}]]", x)
             if isinstance(x, dict):
-                return {k: shield(v) for k, v in x.items()}
+                return {shield(k): shield(v) for k, v in x.items()}
             return [shield(v) for v in x] if isinstance(x, list) else x
 
         text = self.render(shield(messages), reasoning_effort, shield(tools), enable_thinking)
@@ -254,7 +254,9 @@ class NeutrinoTokenizer:
                 ids += self.tok.encode(piece, add_special_tokens=False).ids
         if tools and ids[-2:] == [200001, 200004]:
             ids = ids[:-1]
-        return ids, text
+        plain_text = re.sub(rf"\[\[{nonce}:(\d+)\]\]",
+                            lambda m: markers[int(m.group(1))], text)
+        return ids, plain_text
 
     def decode(self, ids: Iterable[int], skip_special: bool = False) -> str:
         return self.tok.decode(list(ids), skip_special_tokens=skip_special)
@@ -285,8 +287,8 @@ def default_thinking_budget(max_tokens: int, effort: Any, enable_thinking: Optio
 
 
 def sample_logits(logits: np.ndarray, temperature: float, top_p: float, rng: np.random.Generator) -> int:
-    if np.isnan(logits).any():
-        raise RuntimeError("the engine returned broken numbers (NaN)")
+    if not np.isfinite(logits).all():
+        raise RuntimeError("the engine returned broken numbers (NaN or infinity)")
     if temperature <= 1e-5:
         return int(np.argmax(logits))
     l = logits.astype(np.float64) / float(temperature)
@@ -833,7 +835,11 @@ class Generator:
                 if forced_queue:
                     tok_id = forced_queue.pop(0)
                 else:
-                    tok_id = sample_logits(logits, temperature, top_p, rng)
+                    try:
+                        tok_id = sample_logits(logits, temperature, top_p, rng)
+                    except Exception as e:
+                        self.failed = str(e) or type(e).__name__
+                        raise
                 if tok_id in EOS_IDS:
                     finish_reason = "stop"
                     break
@@ -1059,20 +1065,39 @@ def validate_messages(messages: Any) -> list[dict]:
         elif isinstance(content, str):
             pass
         elif isinstance(content, list):
+            norm_parts = []
             for j, part in enumerate(content):
                 if isinstance(part, str):
+                    norm_parts.append(part)
                     continue
                 if not isinstance(part, dict):
                     raise APIError(400, f"messages[{i}].content[{j}] must be a string or object",
                                    param="messages")
                 ptype = part.get("type")
-                if not isinstance(ptype, str) or ptype not in ("text", "input_text"):
+                if ptype in ("text", "input_text"):
+                    if not isinstance(part.get("text"), str):
+                        raise APIError(400, f"messages[{i}].content[{j}].text must be a string",
+                                       param="messages")
+                    norm_parts.append(part)
+                elif ptype == "output_text":
+                    if not isinstance(part.get("text"), str):
+                        raise APIError(400, f"messages[{i}].content[{j}].text must be a string",
+                                       param="messages")
+                    norm_parts.append({"type": "text", "text": part["text"]})
+                elif ptype == "refusal":
+                    if not isinstance(part.get("refusal"), str):
+                        raise APIError(400, f"messages[{i}].content[{j}].refusal must be a string",
+                                       param="messages")
+                    norm_parts.append({"type": "text", "text": part["refusal"]})
+                else:
                     raise APIError(400,
-                        f"messages[{i}].content[{j}].type must be 'text' or 'input_text'",
+                        f"messages[{i}].content[{j}].type must be 'text', 'input_text', 'output_text', or 'refusal'",
                         param="messages")
-                if not isinstance(part.get("text"), str):
-                    raise APIError(400, f"messages[{i}].content[{j}].text must be a string",
-                                   param="messages")
+            if norm_parts != content:
+                m = dict(m)
+                m["content"] = norm_parts
+                messages = list(messages)
+                messages[i] = m
         else:
             raise APIError(400, "unsupported message content", param="messages")
         if tool_calls is not None:
@@ -1083,8 +1108,11 @@ def validate_messages(messages: Any) -> list[dict]:
                     raise APIError(400, f"messages[{i}].tool_calls[{j}] must be an object",
                                    param="messages")
                 fn = tc.get("function")
-                if fn is not None and not isinstance(fn, dict):
+                if not isinstance(fn, dict):
                     raise APIError(400, f"messages[{i}].tool_calls[{j}].function must be an object",
+                                   param="messages")
+                if not isinstance(fn.get("name"), str) or not fn["name"]:
+                    raise APIError(400, f"messages[{i}].tool_calls[{j}].function.name must be a non-empty string",
                                    param="messages")
     return messages
 
@@ -1187,8 +1215,8 @@ def validate_tools(tools: Any, tool_choice: Any) -> tuple[Optional[list], Option
             if tool_choice not in ALLOWED_TOOL_CHOICES:
                 raise APIError(400, "tool_choice must be one of none, auto, required, or a named tool",
                                param="tool_choice")
-            if tool_choice != "none" and effective_tools is None:
-                raise APIError(400, "tool_choice requires tools to be provided", param="tool_choice")
+            if tool_choice == "required" and effective_tools is None:
+                raise APIError(400, "tool_choice 'required' requires tools to be provided", param="tool_choice")
             if tool_choice == "none":
                 effective_tools = None
         elif isinstance(tool_choice, dict):
@@ -1269,6 +1297,22 @@ def validate_chat_request(req: dict, *, default_effort: Any = "medium",
     if "n" in req and req["n"] is not None:
         if not _is_int_value(req["n"]) or req["n"] != 1:
             raise APIError(400, "only n=1 is supported", param="n")
+    for pen in ("presence_penalty", "frequency_penalty"):
+        if pen in req and req[pen] is not None:
+            if not _is_number_value(req[pen]):
+                raise APIError(400, f"{pen} must be a number", param=pen)
+            if float(req[pen]) != 0.0:
+                raise APIError(400, f"{pen} is not supported (only 0)", param=pen,
+                               code="unsupported_parameter")
+    if req.get("logit_bias"):
+        raise APIError(400, "logit_bias is not supported", param="logit_bias", code="unsupported_parameter")
+    if req.get("top_logprobs") not in (None, 0):
+        raise APIError(400, "top_logprobs is not supported", param="top_logprobs", code="unsupported_parameter")
+    if "parallel_tool_calls" in req and req["parallel_tool_calls"] is not None:
+        if not isinstance(req["parallel_tool_calls"], bool):
+            raise APIError(400, "parallel_tool_calls must be a boolean", param="parallel_tool_calls")
+    if "logprobs" in req and req["logprobs"] not in (None, False, 0):
+        raise APIError(400, "logprobs is not supported", param="logprobs", code="unsupported_parameter")
     return {
         "messages": messages,
         "effort": effort,
@@ -1304,6 +1348,9 @@ def validate_completions_request(req: dict, *, default_max_tokens: int = 16,
         raise APIError(400, "echo is not supported", param="echo")
     if req.get("suffix") is not None:
         raise APIError(400, "suffix is not supported", param="suffix")
+    if "n" in req and req["n"] is not None:
+        if not _is_int_value(req["n"]) or req["n"] != 1:
+            raise APIError(400, "only n=1 is supported", param="n")
     max_tokens = _validate_max_tokens(req, default_max_tokens, max_tokens_ceiling)
     temp, top_p = _validate_sampling(req)
     seed = validate_seed(req.get("seed"))
@@ -1339,6 +1386,25 @@ def validate_responses_request(req: dict, *, default_effort: Any = "medium",
     instructions = req.get("instructions")
     if instructions is not None and not isinstance(instructions, str):
         raise APIError(400, "instructions must be a string", param="instructions")
+    for unsupported in ("previous_response_id", "conversation"):
+        if req.get(unsupported) is not None:
+            raise APIError(400, f"{unsupported} is not supported", param=unsupported,
+                           code="unsupported_parameter")
+    if req.get("store") not in (None, False):
+        raise APIError(400, "store is not supported", param="store", code="unsupported_parameter")
+    if req.get("truncation") not in (None, "disabled"):
+        raise APIError(400, "truncation is not supported", param="truncation", code="unsupported_parameter")
+    if "parallel_tool_calls" in req and req["parallel_tool_calls"] is not None:
+        if not isinstance(req["parallel_tool_calls"], bool):
+            raise APIError(400, "parallel_tool_calls must be a boolean", param="parallel_tool_calls")
+    text_cfg = req.get("text")
+    if text_cfg is not None:
+        if not isinstance(text_cfg, dict):
+            raise APIError(400, "text must be an object", param="text")
+        fmt = text_cfg.get("format")
+        if fmt is not None and (not isinstance(fmt, dict) or fmt.get("type") not in (None, "text")):
+            raise APIError(400, "only text.format type 'text' is supported", param="text.format",
+                           code="unsupported_parameter")
     messages = None
     if "messages" in req:
         messages = req["messages"]
@@ -1356,15 +1422,40 @@ def validate_responses_request(req: dict, *, default_effort: Any = "medium",
                     if typ in (None, "message"):
                         messages.append({"role": item.get("role"), "content": item.get("content")})
                     elif typ == "function_call":
-                        call = {"id": item.get("call_id"), "type": "function", "function": {
-                            "name": item.get("name"), "arguments": item.get("arguments")}}
+                        call_id = item.get("call_id")
+                        name = item.get("name")
+                        args = item.get("arguments")
+                        if not isinstance(call_id, str) or not call_id:
+                            raise APIError(400, "function_call requires a non-empty call_id", param="input")
+                        if not isinstance(name, str) or not name:
+                            raise APIError(400, "function_call requires a non-empty name", param="input")
+                        if not isinstance(args, str):
+                            raise APIError(400, "function_call arguments must be a JSON string", param="input")
+                        call = {"id": call_id, "type": "function", "function": {
+                            "name": name, "arguments": args}}
                         if messages and messages[-1].get("tool_calls"):     # several calls in one turn
                             messages[-1]["tool_calls"].append(call)
                         else:
                             messages.append({"role": "assistant", "content": None, "tool_calls": [call]})
                     elif typ == "function_call_output":
-                        messages.append({"role": "tool", "tool_call_id": item.get("call_id"),
-                                         "content": item.get("output")})
+                        call_id = item.get("call_id")
+                        if not isinstance(call_id, str) or not call_id:
+                            raise APIError(400, "function_call_output requires a non-empty call_id", param="input")
+                        out_val = item.get("output")
+                        if isinstance(out_val, list):
+                            texts = []
+                            for part in out_val:
+                                if isinstance(part, str):
+                                    texts.append(part)
+                                elif isinstance(part, dict) and isinstance(part.get("text"), str):
+                                    texts.append(part["text"])
+                                else:
+                                    raise APIError(400, "function_call_output list items must be text parts", param="input")
+                            out_val = "".join(texts)
+                        if not isinstance(out_val, str):
+                            raise APIError(400, "function_call_output requires string output", param="input")
+                        messages.append({"role": "tool", "tool_call_id": call_id,
+                                         "content": out_val})
                     elif typ == "reasoning":
                         continue
                     else:
@@ -1415,6 +1506,7 @@ def validate_responses_request(req: dict, *, default_effort: Any = "medium",
     parsed["stream"] = False
     parsed["include_usage"] = False
     parsed["instructions"] = instructions
+    parsed["parallel_tool_calls"] = req.get("parallel_tool_calls", True)
     return parsed
 
 
@@ -1562,7 +1654,7 @@ class NeutrinoHTTPServer(ThreadingHTTPServer):
         self.api_key = api_key
         self.queue_timeout = float(queue_timeout)
         self.cors_origin = cors_origin
-        self.allowed_hosts = {h.strip().lower() for h in allowed_hosts}
+        self.allowed_hosts = {h.strip().lower().rstrip(".") for h in allowed_hosts if h.strip()}
         self.log_json = bool(log_json)
         self.max_body_bytes = int(max_body_bytes)
         self.max_new_ceiling = max_new_ceiling
@@ -1574,7 +1666,8 @@ class NeutrinoHTTPServer(ThreadingHTTPServer):
         self.active_cancels: set[threading.Event] = set()
         self.active_lock = threading.Lock()
         self.active_generations = 0
-        self.idle: dict[socket.socket, float] = {}  # connection -> silent since, oldest first
+        self.idle: dict[socket.socket, float] = {}  # connection -> silent since
+        self.idle_lock = threading.Lock()
         self.metrics = Metrics()
         self.started_at = time.time()
         super().__init__(addr, handler)
@@ -1582,14 +1675,30 @@ class NeutrinoHTTPServer(ThreadingHTTPServer):
     def close_idle(self, min_age: float = 0.0, most: Optional[int] = None) -> bool:
         """Close connections that are not in the middle of a request, the most silent first."""
         now = time.monotonic()
-        idle = [c for c, since in list(self.idle.items()) if now - since >= min_age][:most]
-        for sock in idle:
-            self.idle.pop(sock, None)
+        chosen: list[socket.socket] = []
+        with self.idle_lock:
+            items = sorted(((since, sock) for sock, since in self.idle.items()
+                            if now - since >= min_age), key=lambda x: x[0])
+            for _, sock in items:
+                # A socket with unread bytes has started a new request: do not evict it.
+                try:
+                    readable, _, _ = select.select([sock], [], [], 0)
+                    if readable:
+                        self.idle.pop(sock, None)
+                        continue
+                except Exception:
+                    self.idle.pop(sock, None)
+                    continue
+                self.idle.pop(sock, None)
+                chosen.append(sock)
+                if most is not None and len(chosen) >= most:
+                    break
+        for sock in chosen:
             try:
                 sock.shutdown(socket.SHUT_RDWR)
             except OSError:
                 pass
-        return bool(idle)
+        return bool(chosen)
 
     def process_request(self, request, client_address):
         # When every slot is taken, the connection that has been silent longest makes room.
@@ -1630,7 +1739,8 @@ class NeutrinoHTTPServer(ThreadingHTTPServer):
             self.active_cancels.discard(ev)
 
     def initiate_shutdown(self) -> None:
-        self.shutdown_event.set()
+        with self.idle_lock:
+            self.shutdown_event.set()
         with self.active_lock:
             cancels = list(self.active_cancels)
         for ev in cancels:
@@ -1650,11 +1760,17 @@ class NeutrinoHandler(BaseHTTPRequestHandler):
             self.connection.settimeout(self.server.client_timeout)
         except Exception:
             pass
-        self.server.idle[self.connection] = time.monotonic()
 
     def finish(self):
-        self.server.idle.pop(self.connection, None)
+        with self.server.idle_lock:
+            self.server.idle.pop(self.connection, None)
         super().finish()
+
+    def handle_one_request(self):
+        # Mark the connection busy before http.server reads the next request line.
+        with self.server.idle_lock:
+            self.server.idle.pop(self.connection, None)
+        super().handle_one_request()
 
     @staticmethod
     def _safe_request_id(raw: Optional[str]) -> str:
@@ -1674,10 +1790,22 @@ class NeutrinoHandler(BaseHTTPRequestHandler):
         self._headers_started = True
         super().send_response(code, message)
         # A body that was not read would be taken for the next request, so close the connection.
-        headers = getattr(self, "headers", None) or {}
-        if not self._body_read and (headers.get("Transfer-Encoding")
-                                    or headers.get("Content-Length", "0").strip() != "0"):
+        if not self._body_read and self._request_has_body_framing():
             self.send_header("Connection", "close")     # http.server closes it when it sees this
+
+    def _request_has_body_framing(self) -> bool:
+        try:
+            headers = getattr(self, "headers", None) or {}
+            if headers.get_all("Transfer-Encoding"):
+                return True
+            cls = headers.get_all("Content-Length") or []
+            if not cls:
+                return False
+            if len(cls) != 1 or "," in cls[0]:
+                return True
+            return cls[0].strip() not in ("", "0")
+        except Exception:
+            return True
 
     def _cors_headers(self):
         origin = self.server.cors_origin
@@ -1688,15 +1816,45 @@ class NeutrinoHandler(BaseHTTPRequestHandler):
 
     def _check_site(self):
         """Refuse requests that a foreign web page makes through the user's browser."""
-        host = (self.headers.get("Host") or "").strip()
-        name = re.sub(r":\d*$", "", host).strip("[]").lower()
-        try:
-            ipaddress.ip_address(name)      # DNS rebinding needs a name, an address is safe
-        except ValueError:
-            if name and name != "localhost" and name not in self.server.allowed_hosts:
-                raise APIError(403, f"unknown Host {name!r}; start the server with --allowed-host to accept it",
-                               "permission_error", param="Host", code="host_not_allowed")
-        origin = self.headers.get("Origin")
+        hosts = self.headers.get_all("Host") or []
+        if len(hosts) != 1 or not hosts[0].strip():
+            raise APIError(400, "missing or duplicate Host header", "invalid_request_error",
+                           param="Host", code="host_not_allowed")
+        host = hosts[0].strip()
+        if host.startswith("["):
+            m = re.fullmatch(r"\[([0-9a-fA-F:.]+)\](?::(\d+))?", host)
+            if not m:
+                raise APIError(400, "invalid Host header", "invalid_request_error",
+                               param="Host", code="host_not_allowed")
+            name = m.group(1).lower()
+            try:
+                ipaddress.ip_address(name)
+            except ValueError:
+                raise APIError(400, "invalid Host header", "invalid_request_error",
+                               param="Host", code="host_not_allowed")
+        else:
+            if ":" in host:
+                name, port = host.rsplit(":", 1)
+                if not port.isdigit():
+                    raise APIError(400, "invalid Host header", "invalid_request_error",
+                                   param="Host", code="host_not_allowed")
+            else:
+                name = host
+            name = name.strip().rstrip(".").lower()
+            if not name or not re.fullmatch(r"[a-z0-9.-]+", name):
+                raise APIError(400, "invalid Host header", "invalid_request_error",
+                               param="Host", code="host_not_allowed")
+            try:
+                ipaddress.ip_address(name)      # DNS rebinding needs a name, an address is safe
+            except ValueError:
+                if name != "localhost" and name not in self.server.allowed_hosts:
+                    raise APIError(403, f"unknown Host {name!r}; start the server with --allowed-host to accept it",
+                                   "permission_error", param="Host", code="host_not_allowed")
+        origins = self.headers.get_all("Origin") or []
+        if len(origins) > 1:
+            raise APIError(403, "multiple Origin headers are not allowed", "permission_error",
+                           param="Origin", code="origin_not_allowed")
+        origin = origins[0].strip() if origins else None
         if origin and self.server.cors_origin not in ("*", origin):
             raise APIError(403, "this web origin is not allowed; see --cors-origin", "permission_error",
                            param="Origin", code="origin_not_allowed")
@@ -1792,19 +1950,7 @@ class NeutrinoHandler(BaseHTTPRequestHandler):
             return False
 
     def do_OPTIONS(self):
-        self._req_start = time.monotonic()
-        self._request_id = self._safe_request_id(self.headers.get("X-Request-ID"))
-        self._headers_started = False
-        self._status = 0
-        self._extra = {}
-        self._endpoint = "options"
-        self._path = self.path
-        self.send_response(204)
-        self._cors_headers()
-        self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type, X-API-Key, X-Request-ID")
-        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-        self.send_header("Content-Length", "0")
-        self.end_headers()
+        self._dispatch("OPTIONS")
 
     def do_GET(self):
         self._dispatch("GET")
@@ -1835,7 +1981,8 @@ class NeutrinoHandler(BaseHTTPRequestHandler):
         self._cancel_event = threading.Event()
         self._client_gone = False
         self._body_read = False
-        self.server.idle.pop(self.connection, None)
+        with self.server.idle_lock:
+            self.server.idle.pop(self.connection, None)
         try:
             self._route(method)
         except APIError as e:
@@ -1862,6 +2009,10 @@ class NeutrinoHandler(BaseHTTPRequestHandler):
         except Exception as e:
             traceback.print_exc(file=sys.stderr)
             self.server.metrics.record_error("internal_error")
+            # Stop taking new work before the client can observe the 500.
+            if self.server.gen.failed and not self.server.shutdown_event.is_set():
+                self.server.initiate_shutdown()
+                threading.Thread(target=self.server.shutdown, daemon=True).start()
             if not self._headers_started:
                 try:
                     self._send_api_error(APIError(
@@ -1880,10 +2031,11 @@ class NeutrinoHandler(BaseHTTPRequestHandler):
             if self.server.gen.failed and not self.server.shutdown_event.is_set():
                 self.server.initiate_shutdown()
                 threading.Thread(target=self.server.shutdown, daemon=True).start()
-            if self.server.shutdown_event.is_set():
-                self.close_connection = True
-            elif not self.close_connection:
-                self.server.idle[self.connection] = time.monotonic()
+            with self.server.idle_lock:
+                if self.server.shutdown_event.is_set() or self.close_connection:
+                    self.close_connection = True
+                else:
+                    self.server.idle[self.connection] = time.monotonic()
 
     @staticmethod
     def _log_safe(value: Any) -> str:
@@ -1932,6 +2084,15 @@ class NeutrinoHandler(BaseHTTPRequestHandler):
             path = path[:-1]
         self._path = path
         self._check_site()
+        if method == "OPTIONS":
+            self._endpoint = "options"
+            self.send_response(204)
+            self._cors_headers()
+            self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type, X-API-Key, X-Request-ID")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         if method in ("GET", "HEAD"):
             if path in ("/health", "/v1/health"):
                 self._endpoint = "health"
@@ -2028,6 +2189,7 @@ class NeutrinoHandler(BaseHTTPRequestHandler):
         if path == "/":
             self._send_json({
                 "name": "neutrino-linux", "version": VERSION, "model": MODEL_ID,
+                "attribution": "Powered by Neutrino, Fermion Research",
                 "endpoints": ["/v1/models", "/v1/chat/completions", "/v1/completions",
                               "/v1/responses", "/health", "/metrics"],
             })
@@ -2083,8 +2245,14 @@ class NeutrinoHandler(BaseHTTPRequestHandler):
     def _read_whole_body(self) -> bytes:
         max_bytes = self.server.max_body_bytes
         deadline = self._body_deadline()
-        te_raw = self.headers.get("Transfer-Encoding")
-        cl_raw = self.headers.get("Content-Length")
+        te_list = self.headers.get_all("Transfer-Encoding") or []
+        cl_list = self.headers.get_all("Content-Length") or []
+        if len(te_list) > 1 or len(cl_list) > 1 or any("," in v for v in cl_list):
+            self.close_connection = True
+            raise APIError(400, "duplicate Content-Length/Transfer-Encoding headers",
+                           code="invalid_body")
+        te_raw = te_list[0] if te_list else None
+        cl_raw = cl_list[0] if cl_list else None
         if te_raw is not None and cl_raw is not None:
             self.close_connection = True
             raise APIError(400, "Transfer-Encoding and Content-Length cannot both be set",
@@ -2403,8 +2571,7 @@ class NeutrinoHandler(BaseHTTPRequestHandler):
             final_chunk = {
                 "id": cid, "object": "chat.completion.chunk", "created": created,
                 "model": MODEL_ID,
-                "choices": [{"index": 0, "delta": {}, "finish_reason": result.finish_reason,
-                             "usage": usage}],
+                "choices": [{"index": 0, "delta": {}, "finish_reason": result.finish_reason}],
             }
             if not self._sse_send(final_chunk):
                 return
@@ -2538,7 +2705,6 @@ class NeutrinoHandler(BaseHTTPRequestHandler):
                 "model": MODEL_ID,
                 "choices": [{"index": 0, "text": "", "logprobs": None,
                              "finish_reason": finish_reason}],
-                "usage": usage,
             }
             if not self._sse_send(final_chunk):
                 return
@@ -2615,12 +2781,21 @@ class NeutrinoHandler(BaseHTTPRequestHandler):
                 "model": MODEL_ID,
                 "output": output,
                 "output_text": result.content,
+                "parallel_tool_calls": parsed.get("parallel_tool_calls", True),
+                "tool_choice": parsed.get("tool_choice") or "auto",
+                "tools": parsed.get("tools") or [],
+                "max_output_tokens": parsed.get("max_tokens"),
+                "previous_response_id": None,
+                "store": False,
+                "truncation": "disabled",
+                "metadata": {},
                 "usage": {
                     "input_tokens": result.prompt_tokens,
                     "output_tokens": result.completion_tokens,
                     "total_tokens": result.prompt_tokens + result.completion_tokens,
-                    "input_tokens_details": {"cached_tokens": result.cached_tokens},
-                    "output_tokens_details": {},
+                    "input_tokens_details": {"cached_tokens": result.cached_tokens,
+                                             "cache_write_tokens": 0},
+                    "output_tokens_details": {"reasoning_tokens": 0},
                 },
                 "fermion_stats": self._stats(result, stats),
             }
@@ -2872,6 +3047,11 @@ def cmd_serve(args):
         srv.serve_forever(poll_interval=0.2)
     finally:
         srv.initiate_shutdown()
+        if gen.failed:
+            # Let systemd start a fresh process. Do not join handlers or free a lost GPU.
+            sys.stderr.write(f"[neutrino] the engine has failed: {gen.failed}\n")
+            sys.stderr.flush()
+            os._exit(1)
         srv.server_close()
         if old_int is not None:
             try:
@@ -2921,7 +3101,8 @@ def build_parser() -> argparse.ArgumentParser:
                 "backend, kv_mode, effort, max_tokens, api_key, queue_timeout, max_request_threads; "
                 "CLI flags override env override config).\n"
                 "Environment: NEUTRINO_CONFIG, NEUTRINO_WEIGHTS, NEUTRINO_LIB, NEUTRINO_API_KEY, "
-                "NEUTRINO_PORT, NEUTRINO_HOST, NEUTRINO_KV_MODE."),
+                "NEUTRINO_PORT, NEUTRINO_HOST, NEUTRINO_KV_MODE.\n"
+                "Powered by Neutrino, Fermion Research."),
     )
     p.add_argument("--version", action="version", version=VERSION_STRING)
     p.add_argument("--config", default=None, metavar="PATH",

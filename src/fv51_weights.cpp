@@ -130,6 +130,37 @@ uint64_t expected_bytes(std::string_view name, const ModelConfig& cfg) {
   return it == kFixed.end() ? 0 : it->second;
 }
 
+static bool ends_with_sv(std::string_view s, std::string_view suffix) {
+  return s.size() >= suffix.size() && s.substr(s.size() - suffix.size()) == suffix;
+}
+
+// Every tensor in the FV51MAC1 container has a fixed dtype for its name.
+static std::string_view expected_dtype(std::string_view name) {
+  if (ends_with_sv(name, ".pay") || ends_with_sv(name, "_pay") || name == "embed.q3_q" || name == "embed.q4_q" ||
+      name == "embed.tail_p" || name == "embed.tier_of_tok")
+    return "|u1";
+  if (name == "embed.row_of_tok" || name == "head.inv_perm" || ends_with_sv(name, "moe.meta"))
+    return "<u4";
+  if (name == "exp_lut_i8" || name == "vocab_lut_i8") return "|i1";
+  if (ends_with_sv(name, ".sc") || ends_with_sv(name, "_sc") || ends_with_sv(name, "_al") ||
+      name == "head.t0_w" ||
+      ends_with_sv(name, ".eora_A") || ends_with_sv(name, ".eora_B") ||
+      name == "exp_cb128k" || name == "vocab_cb128k" ||
+      ends_with_sv(name, "mlp.gate.weight") ||
+      ends_with_sv(name, "_message_gate.down_proj.weight") ||
+      ends_with_sv(name, "_message_gate.forget_gate_proj.weight") ||
+      ends_with_sv(name, "_message_gate.message_gate_proj.weight"))
+    return "<f2";
+  return "<f4";
+}
+
+static uint64_t dtype_size(std::string_view dt) {
+  if (dt == "<f4" || dt == "<u4") return 4;
+  if (dt == "<f2") return 2;
+  if (dt == "|u1" || dt == "|i1") return 1;
+  return 0;
+}
+
 class JsonParser {
  public:
   JsonParser(const char* s, size_t n) : s_(s), n_(n) {}
@@ -137,6 +168,10 @@ class JsonParser {
     skip_ws();
     if (!parse_val(out, err)) return false;
     skip_ws();
+    if (p_ != n_) {
+      err = "trailing characters after JSON value";
+      return false;
+    }
     return true;
   }
 
@@ -365,7 +400,8 @@ bool FV51Weights::load(const std::string& path, std::string& err) {
   }
 
   JVal root;
-  JsonParser parser(reinterpret_cast<const char*>(map_base_ + 16), hdr_len);
+  std::string header(reinterpret_cast<const char*>(map_base_ + 16), hdr_len);
+  JsonParser parser(header.c_str(), header.size());
   if (!parser.parse(root, err)) {
     err = "JSON parse error: " + err;
     return false;
@@ -463,19 +499,57 @@ bool FV51Weights::load(const std::string& path, std::string& err) {
       err = "malformed entry in manifest";
       return false;
     }
+    if (!nm->is_str() || !off->is_num() || !nb->is_num() || !dt->is_str() ||
+        !sh || !sh->is_arr() || sh->as_arr().empty()) {
+      err = "malformed entry in manifest";
+      return false;
+    }
+    const std::string& name = nm->as_str();
     TensorView tv;
+    if (off->as_num() < 0 || nb->as_num() < 0) {
+      err = "negative offset/size in manifest: " + name;
+      return false;
+    }
     tv.offset = off->as_u64();
     tv.nbytes = nb->as_u64();
     tv.dtype = dt->as_str();
-    if (tv.nbytes > map_size_ || tv.offset > map_size_ - tv.nbytes) {
-      err = "tensor out of bounds: " + nm->as_str();
+    const uint64_t payload_start = 16u + hdr_len;
+    if (tv.offset < payload_start ||
+        tv.nbytes > map_size_ || tv.offset > map_size_ - tv.nbytes) {
+      err = "tensor out of bounds: " + name;
+      return false;
+    }
+    const std::string_view want_dt = expected_dtype(name);
+    if (tv.dtype != want_dt) {
+      err = "wrong dtype of tensor " + name + " (got " + tv.dtype + ", expected " +
+            std::string(want_dt) + ")";
+      return false;
+    }
+    const uint64_t elem = dtype_size(tv.dtype);
+    uint64_t shape_elems = 1;
+    for (const auto& d : sh->as_arr()) {
+      if (!d.is_num() || d.as_num() < 1) {
+        err = "bad shape of tensor " + name;
+        return false;
+      }
+      const int64_t dim = d.as_i64();
+      if (dim <= 0 || shape_elems > map_size_ / static_cast<uint64_t>(dim)) {
+        err = "bad shape of tensor " + name;
+        return false;
+      }
+      shape_elems *= static_cast<uint64_t>(dim);
+      tv.shape.push_back(dim);
+    }
+    if (elem == 0 || shape_elems > tv.nbytes / elem || shape_elems * elem != tv.nbytes) {
+      err = "shape/nbytes mismatch for tensor " + name;
+      return false;
+    }
+    if (entries_.find(name) != entries_.end()) {
+      err = "duplicate tensor in manifest: " + name;
       return false;
     }
     tv.ptr = map_base_ + tv.offset;
-    if (sh && sh->is_arr()) {
-      for (const auto& d : sh->as_arr()) tv.shape.push_back(d.as_i64());
-    }
-    entries_.emplace(nm->as_str(), std::move(tv));
+    entries_.emplace(name, std::move(tv));
   }
 
   auto req = [&](const std::string& name) -> const TensorView* {

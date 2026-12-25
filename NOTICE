@@ -2,22 +2,51 @@ NOTICE
 ======
 
 neutrino-linux is an independent native Linux runtime for the
-FermionResearch/Neutrino-2 model. Original source code in this repository is
-released under the MIT License (see LICENSE).
+FermionResearch/Neutrino-2 model. This project is not affiliated with or
+endorsed by Fermion Research.
 
-Model weights and model materials are not part of this repository and are not
-redistributed here:
-  - Neutrino-2 weights (`neutrino-2-mac.weights`, FV51MAC1 format) are subject
-    to the Fermion Community License 1.1 (personal local execution on hardware
-    you own). Obtain them from FermionResearch/Neutrino-2.
-  - `assets/tokenizer/` contains byte-identical copies of the tokenizer,
-    chat template and config distributed with the model for compatibility with
-    that checkpoint; review the model's license before redistributing them.
-  - Neutrino-2 derives from Thinking Machines Lab's Inkling-2-Mini
-    (Apache-2.0).
+Powered by Neutrino, Fermion Research.
+
+Licenses
+--------
+- Original source code in this repository is released under the MIT License
+  (see LICENSE).
+- Model weights (`neutrino-2-mac.weights`, FV51MAC1 format) are NOT included in
+  this repository. They are distributed by Fermion Research under the Fermion
+  Community License 1.1 (full text: MODEL_LICENSE.md) and are subject to its
+  terms (including free personal, research/education, small-organisation and
+  evaluation use as defined there; other commercial use needs a license from
+  Fermion).
+- Bundled model materials in `assets/tokenizer/` are NOT covered by the MIT
+  License. They are governed by the Fermion Community License 1.1
+  (MODEL_LICENSE.md):
+  - `assets/tokenizer/tokenizer.json` is an unchanged copy of the tokenizer
+    published with FermionResearch/Neutrino-2 (SHA-256
+    7f332727f9a3f093dd452a39cc978e6757627e5dad1b0673aa4e75174f236dd6).
+  - `assets/tokenizer/chat_template.jinja` is modified from the published
+    template: the default identity string changed from
+    "an AI assistant by Fermion Research" to
+    "a model by Fermion Research".
+  - `assets/tokenizer/config.json` is modified from the published config:
+    `architectures` changed from `Neutrino2` to `Neutrino2ForCausalLM` and
+    `vocab_size`, `max_position_embeddings` and `library_name` were removed.
+- Neutrino-2 derives from Thinking Machines Lab's Inkling-2-Mini under the
+  Apache License, Version 2.0 (copy: third_party/Apache-2.0.txt).
+
+Upstream notice from FermionResearch/Neutrino-2 (verbatim):
+-----------------------------------------------------------
+Neutrino-2
+Copyright (c) 2026 Fermion Research, Inc.
+
+This product is derived from Inkling-2-Mini by Thinking Machines Lab
+(https://huggingface.co/thinkingmachines/Inkling-2-Mini), licensed under the
+Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0).
+
+Changes made by Fermion Research: the weights were modified, compressed and
+re-encoded into Fermion's own format, and released with a new speculative
+decoding head and runtime. The original model is available from
+the link above under its own licence.
 
 Third-party build/runtime dependencies (Vulkan loader/ICD, Mesa Aurora,
 glslc/SPIR-V tools, Python `tokenizers`, `jinja2`, `numpy`) remain under their
 respective licenses.
-
-This project is not affiliated with or endorsed by Fermion Research.

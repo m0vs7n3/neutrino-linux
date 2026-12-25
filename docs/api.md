@@ -128,16 +128,20 @@ All errors use the OpenAI error envelope:
 | 408 | Client body read timeout |
 | 413 | Body exceeds `--max-body-bytes` (`code: "request_too_large"`) |
 | 429 | Single generation slot not available within `--queue-timeout` (`code: "queue_timeout"`, `Retry-After: 1`) |
-| 500 | Engine/generation failure; the process and model stay loaded for subsequent requests |
+| 500 | Engine/generation failure (e.g. Vulkan device lost); `/health` then returns 503 and `serve` exits so systemd can restart it |
 | 501 | `/v1/responses` with `stream:true` |
 | 503 | All `--max-request-threads` HTTP handler slots are busy (`code: "too_many_requests"`, `type: "server_error"`); returned before a handler thread is started |
 
 JSON bodies must be valid strict JSON (non-finite numbers such as `NaN` /
 `Infinity`, nesting deeper than 64, invalid Unicode surrogates, and
-conflicting/invalid `Content-Length`/`Transfer-Encoding` headers are rejected
-with 400). Requests are fully validated and rendered/tokenized (including the
-context length check) **before** the generation queue is acquired, so
-malformed or over-long requests never trigger model work.
+conflicting/invalid `Content-Length`/`Transfer-Encoding` headers, duplicate
+`Content-Length`, missing/duplicate/malformed `Host` headers, and requests from
+foreign `Origin`/`Host` values (including CORS preflight) are rejected). A
+non-finite logit from the engine marks the engine failed, flips `/health` to
+503, and causes `serve` to exit (systemd restarts it). Requests are fully
+validated and rendered/tokenized (including the context length check)
+**before** the generation queue is acquired, so malformed or over-long
+requests never trigger model work.
 
 ### `POST /v1/chat/completions`
 
@@ -145,10 +149,13 @@ Request fields:
 
 - `messages` (required): non-empty list (max 256) of `{role, content}` where
   `role` is `system|developer|user|assistant|tool`; `content` is a string, a
-  list of text parts (strings, or objects with `type: "text"|"input_text"` and
-  string `text`), or `null` only for an assistant message with non-empty
-  `tool_calls`. Other roles require non-null content. Assistant `tool_calls`
-  are accepted and canonicalized for the prompt template.
+  list of text parts (strings, or objects with `type:
+  "text"|"input_text"|"output_text"|"refusal"`; `output_text`/`refusal` parts
+  from previous Responses API output are normalized to text), or `null` only
+  for an assistant message with non-empty `tool_calls`. Other roles require
+  non-null content. Assistant `tool_calls` must contain a `function` object
+  with a non-empty `name`; arguments are parsed and canonicalized for the
+  prompt template.
 - `model`: string (informational; only `neutrino-2` is served).
 - `max_tokens` / `max_completion_tokens`: integer ≥ 1 (clamped by
   `--max-new-ceiling` if set). The effective cap is also bounded by remaining
@@ -177,12 +184,20 @@ Request fields:
   parameters).
 - `tool_choice`: `"none"|"auto"|"required"` or named
   `{"type":"function","function":{"name":"..."}}` (must name a declared tool).
-  `"none"` removes tools from the prompt. `auto`/`required`/named are validated
-  and passed through; the engine has no constrained-decoding grammar to force a
-  specific tool. Parsed tool calls are returned/streamed only once complete.
+  `"none"` removes tools from the prompt. `auto` and `required` are validated
+  and passed through (`auto` is allowed even when `tools` is empty/omitted;
+  `required` and named choices need tools); the engine has no
+  constrained-decoding grammar to force a specific tool. Parsed tool calls are
+  returned/streamed only once complete.
 - `stream`: boolean.
 - `stream_options`: `{"include_usage": true|false}`.
 - `n`: only `1` is supported (other values return 400).
+- Unsupported fields fail explicitly with 400 `code: "unsupported_parameter"`
+  instead of being silently ignored: `presence_penalty`/`frequency_penalty`
+  other than `0`, `logit_bias`, truthy `logprobs`, `top_logprobs` other than
+  `0`/`null`; `response_format` may only be absent, `null`, or
+  `{"type":"text"}`. `parallel_tool_calls` is accepted as a boolean and
+  ignored (this runtime has no parallel-call grammar).
 
 Non-streaming response has the usual shape plus `fermion_stats`:
 
@@ -216,10 +231,10 @@ engine decodes (not after completion). Each `data: {...}` chunk has
 2. Live reasoning/content delta chunks: `delta: {"reasoning_content":"..."}` or
    `delta: {"content":"..."}`. Tool calls are emitted only once parsed as a
    complete delta: `delta: {"tool_calls":[{"index":0,"id":"call_...","type":"function","function":{"name":"...","arguments":"..."}}]}`.
-3. One final chunk with `delta: {}`, `finish_reason` (`stop|length|tool_calls`)
-   and `usage`.
+3. One final chunk with `delta: {}` and `finish_reason`
+   (`stop|length|tool_calls`). It carries no non-standard `usage` field.
 4. If `stream_options.include_usage` is true, one extra chunk with
-   `choices: []` and `usage`.
+   `choices: []` and top-level `usage` (only then is usage sent in a stream).
 5. `data: [DONE]`.
 
 If the client disconnects, the next SSE write fails, the server sets a cancel
@@ -228,28 +243,40 @@ flag, closes the generator, and releases the engine/queue slot between tokens.
 ### `POST /v1/completions`
 
 Raw text completion (no chat template): `prompt` (string or one-element string
-list), `max_tokens` (default 16, ≥ 1), `temperature`, `top_p`, `seed`, `stop`,
-`stream`, `stream_options.include_usage`. `echo` and `suffix` are rejected
-(400). Marker tokens truncate the completion text. Streaming emits
-`object: "text_completion"` chunks followed by finish/usage and `data: [DONE]`.
+list; token-id prompts are not supported), `max_tokens` (default 16, ≥ 1),
+`temperature`, `top_p`, `seed`, `stop`, `stream`,
+`stream_options.include_usage`; `n` must be 1. `echo` and `suffix` are
+rejected (400). Marker tokens truncate the completion text. Streaming emits
+`object: "text_completion"` chunks, a finish chunk with `finish_reason`, one
+extra `choices: []` usage chunk only when `include_usage` is true, and
+`data: [DONE]`.
 
 ### `POST /v1/responses` (minimal)
 
 Non-streaming only (`stream: true` → 501). Accepts `input` as a string, list of
-message items, or list of strings; `messages` is also accepted. `instructions`
-becomes a leading system message. `max_output_tokens` maps to `max_tokens`;
-`tools` in flat Responses form (`{"type":"function","name":...}`) are converted
-to chat tools; `reasoning.effort`, `temperature`, `top_p`, `seed`, `stop`,
-`thinking_budget`, `enable_thinking` are supported.
+message items, or list of strings; `messages` is also accepted. Previous
+`output` items can be passed back: `message` content with `output_text` parts
+is normalized, `function_call` items require `call_id`/`name`/string
+`arguments`, `function_call_output` requires `call_id` and string or text-part
+output, and `reasoning` items are accepted and skipped. `instructions` becomes
+a leading system message. `max_output_tokens` maps to `max_tokens`; `tools` in
+flat Responses form (`{"type":"function","name":...}`) are converted to chat
+tools; `reasoning.effort`, `temperature`, `top_p`, `seed`, `stop`,
+`thinking_budget`, `enable_thinking` are supported. `previous_response_id`,
+`conversation`, `store: true`, `truncation` other than `"disabled"`, and
+non-text `text.format` are rejected with 400 `unsupported_parameter`.
 
 Response object contains `id` (`resp_...`), `object: "response"`, `status`
 (`completed` or `incomplete` with `incomplete_details.reason:
 "max_output_tokens"` when `finish_reason == "length"`), `output` (message with
 `content: [{"type":"output_text","text":...}]`, plus `function_call` items for
-tool calls), a convenience top-level `output_text`, and Responses-style
-`usage` (`input_tokens`, `output_tokens`, `total_tokens`,
-`input_tokens_details`, `output_tokens_details`). `reasoning_content` is
-included at top level when present.
+tool calls), a convenience top-level `output_text`, `tools`, `tool_choice`,
+`parallel_tool_calls`, `max_output_tokens`, `metadata`, `store: false`,
+`truncation: "disabled"`, and Responses-style `usage` (`input_tokens`,
+`output_tokens`, `total_tokens`, `input_tokens_details` with
+`cached_tokens`/`cache_write_tokens`, `output_tokens_details` with
+`reasoning_tokens`). `reasoning_content` is included at top level when
+present.
 
 ### `GET /health` and `GET /v1/health`
 

@@ -159,6 +159,8 @@ struct VulkanBackend::Impl {
   VkDescriptorPool desc_pool = VK_NULL_HANDLE;
   VkDescriptorSetLayout dsl = VK_NULL_HANDLE;
   VkPipelineLayout pl = VK_NULL_HANDLE;
+  VkPipelineCache pipe_cache = VK_NULL_HANDLE;
+  bool device_lost = false;
   VkShaderModule modules[9] = {};
   VkPipeline pipelines[9] = {};
 
@@ -276,7 +278,7 @@ struct VulkanBackend::Impl {
     pci.stage.module = mod;
     pci.stage.pName = "main";
     pci.layout = pl;
-    if (vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &pci, nullptr, &pipe) != VK_SUCCESS) {
+    if (vkCreateComputePipelines(device, pipe_cache, 1, &pci, nullptr, &pipe) != VK_SUCCESS) {
       vkDestroyShaderModule(device, mod, nullptr);
       err = "vkCreateComputePipelines failed";
       return false;
@@ -369,7 +371,51 @@ struct VulkanBackend::Impl {
     vkCmdDispatch(cmd, groups, 1, 1);
   }
 
+  bool wait_for_fence(VkFence f, bool spin, std::string& err) {
+    const auto t0 = std::chrono::steady_clock::now();
+    if (spin) {
+      // Busy spin for the whole token: on this unified-memory GPU,
+      // vkWaitForFences adds roughly 20-40 ms of wakeup latency per step.
+      uint32_t spins = 0;
+      for (;;) {
+        const VkResult st = vkGetFenceStatus(device, f);
+        if (st == VK_SUCCESS) return true;
+        if (st != VK_NOT_READY) {
+          device_lost = true;
+          err = (st == VK_ERROR_DEVICE_LOST)
+                    ? "Vulkan device lost (Aurora GPU fault); reboot required"
+                    : "vkGetFenceStatus failed";
+          return false;
+        }
+        if ((++spins & 0x3ffffu) == 0u &&
+            std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() > 120.0) {
+          device_lost = true;
+          err = "Vulkan fence timeout (GPU may be wedged; try rebooting if Vulkan device is lost)";
+          return false;
+        }
+      }
+    }
+    const VkResult r = vkWaitForFences(device, 1, &f, VK_TRUE, 120000000000ULL);
+    if (r == VK_TIMEOUT) {
+      device_lost = true;
+      err = "Vulkan fence timeout (GPU may be wedged; try rebooting if Vulkan device is lost)";
+      return false;
+    }
+    if (r != VK_SUCCESS) {
+      device_lost = true;
+      err = (r == VK_ERROR_DEVICE_LOST)
+                ? "Vulkan device lost (Aurora GPU fault); reboot required"
+                : "vkWaitForFences failed";
+      return false;
+    }
+    return true;
+  }
+
   bool begin_batch(std::string& err) {
+    if (device_lost) {
+      err = "Vulkan device unusable after an earlier device error; recreate the engine or reboot";
+      return false;
+    }
     if (vkResetCommandBuffer(cmd, 0) != VK_SUCCESS) {
       err = "vkResetCommandBuffer failed";
       return false;
@@ -392,6 +438,10 @@ struct VulkanBackend::Impl {
   }
 
   bool end_batch(std::string& err) {
+    if (device_lost) {
+      err = "Vulkan device unusable after an earlier device error; recreate the engine or reboot";
+      return false;
+    }
     host_barrier(cmd);
     if (vkEndCommandBuffer(cmd) != VK_SUCCESS) {
       err = "vkEndCommandBuffer failed";
@@ -400,17 +450,21 @@ struct VulkanBackend::Impl {
     VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
     si.commandBufferCount = 1;
     si.pCommandBuffers = &cmd;
-    vkResetFences(device, 1, &fence);
-    if (vkQueueSubmit(queue, 1, &si, fence) != VK_SUCCESS) {
-      err = "vkQueueSubmit failed";
+    if (vkResetFences(device, 1, &fence) != VK_SUCCESS) {
+      device_lost = true;
+      err = "vkResetFences failed";
       return false;
     }
-    auto w0 = std::chrono::steady_clock::now();
-    if (vkWaitForFences(device, 1, &fence, VK_TRUE, UINT64_MAX) != VK_SUCCESS) {
-      err = "vkWaitForFences failed";
+    const VkResult sr = vkQueueSubmit(queue, 1, &si, fence);
+    if (sr != VK_SUCCESS) {
+      device_lost = true;
+      err = (sr == VK_ERROR_DEVICE_LOST) ? "Vulkan device lost (Aurora GPU fault); reboot required"
+                                         : "vkQueueSubmit failed";
       return false;
     }
-    auto w1 = std::chrono::steady_clock::now();
+    const auto w0 = std::chrono::steady_clock::now();
+    if (!wait_for_fence(fence, false, err)) return false;
+    const auto w1 = std::chrono::steady_clock::now();
     wait_ms += std::chrono::duration<double>(w1 - w0).count() * 1e3;
     ++batches;
     return true;
@@ -428,31 +482,95 @@ struct VulkanBackend::Impl {
       return false;
     }
     uint32_t ndev = 0;
-    vkEnumeratePhysicalDevices(instance, &ndev, nullptr);
+    VkResult er = vkEnumeratePhysicalDevices(instance, &ndev, nullptr);
+    if (er != VK_SUCCESS) {
+      err = "vkEnumeratePhysicalDevices failed";
+      return false;
+    }
     if (ndev == 0) {
       err = "no Vulkan physical devices";
       return false;
     }
     std::vector<VkPhysicalDevice> pds(ndev);
-    vkEnumeratePhysicalDevices(instance, &ndev, pds.data());
-    // Integrated first, then discrete, then anything else, a software driver last.
-    int best = 4;
+    for (int attempt = 0; attempt < 4; ++attempt) {
+      er = vkEnumeratePhysicalDevices(instance, &ndev, pds.data());
+      if (er == VK_SUCCESS) { pds.resize(ndev); break; }
+      if (er != VK_INCOMPLETE) {
+        err = "vkEnumeratePhysicalDevices failed";
+        return false;
+      }
+      pds.resize(ndev);
+    }
+    // Rank devices that can run the full graph first (integrated, discrete,
+    // other), then backend-only devices, and software last. Skip devices that
+    // lack a compute queue or unified memory so a usable GPU can still be used.
+    int best_rank = std::numeric_limits<int>::max();
     VkPhysicalDeviceProperties props{};
+    bool found = false;
+    std::string software_name;
+    std::string last_reject;
     for (auto pd : pds) {
       VkPhysicalDeviceProperties p;
       vkGetPhysicalDeviceProperties(pd, &p);
-      const int rank = p.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ? 0
+      const bool is_cpu = p.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU;
+      if (is_cpu) software_name = p.deviceName;
+      if (is_cpu && !allow_software) continue;
+
+      uint32_t nq0 = 0;
+      vkGetPhysicalDeviceQueueFamilyProperties(pd, &nq0, nullptr);
+      std::vector<VkQueueFamilyProperties> qf0(nq0);
+      if (nq0) vkGetPhysicalDeviceQueueFamilyProperties(pd, &nq0, qf0.data());
+      bool compute = false;
+      for (const auto& f : qf0)
+        if ((f.queueFlags & VK_QUEUE_COMPUTE_BIT) && f.queueCount > 0) { compute = true; break; }
+      if (!compute) { last_reject = "no compute queue"; continue; }
+
+      VkPhysicalDeviceMemoryProperties mp;
+      vkGetPhysicalDeviceMemoryProperties(pd, &mp);
+      const VkMemoryPropertyFlags want = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT |
+                                         VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                                         VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+      bool unified = false;
+      for (uint32_t i = 0; i < mp.memoryTypeCount; ++i)
+        if ((mp.memoryTypes[i].propertyFlags & want) == want) { unified = true; break; }
+      if (!unified) { last_reject = "no DEVICE_LOCAL|HOST_VISIBLE|HOST_COHERENT memory"; continue; }
+
+      VkPhysicalDevice16BitStorageFeatures have16{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES};
+      VkPhysicalDeviceShaderFloat16Int8Features havef16{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES};
+      have16.pNext = &havef16;
+      VkPhysicalDeviceFeatures2 fq{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+      fq.pNext = &have16;
+      vkGetPhysicalDeviceFeatures2(pd, &fq);
+      VkPhysicalDeviceSubgroupProperties subp{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES};
+      VkPhysicalDeviceProperties2 pp2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+      pp2.pNext = &subp;
+      vkGetPhysicalDeviceProperties2(pd, &pp2);
+      const VkPhysicalDeviceLimits& lim = pp2.properties.limits;
+      const bool graphcap =
+          have16.storageBuffer16BitAccess && havef16.shaderFloat16 &&
+          subp.subgroupSize == 32u &&
+          (subp.supportedStages & VK_SHADER_STAGE_COMPUTE_BIT) != 0u &&
+          (subp.supportedOperations & VK_SUBGROUP_FEATURE_ARITHMETIC_BIT) != 0u &&
+          lim.maxComputeSharedMemorySize >= 32768u &&
+          lim.maxComputeWorkGroupInvocations >= 256u;
+      const int base = p.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ? 0
                        : p.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU ? 1
-                       : p.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU          ? 3
+                       : is_cpu                                               ? 10
                                                                               : 2;
-      if (rank < best) {
-        best = rank;
+      const int rank = base + (graphcap ? 0 : 16);
+      if (rank < best_rank) {
+        best_rank = rank;
         phys = pd;
         props = p;
+        found = true;
       }
     }
-    if (best == 3 && !allow_software) {
-      err = std::string("only a software Vulkan driver was found: ") + props.deviceName;
+    if (!found) {
+      if (!software_name.empty() && !allow_software)
+        err = "only a software Vulkan driver was found: " + software_name;
+      else
+        err = "no usable Vulkan device" + (last_reject.empty() ? std::string()
+                                                               : " (" + last_reject + ")");
       return false;
     }
     dev_name = props.deviceName;
@@ -508,6 +626,10 @@ struct VulkanBackend::Impl {
       return false;
     }
     vkGetDeviceQueue(device, queue_family, 0, &queue);
+
+    VkPipelineCacheCreateInfo pcci{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
+    if (vkCreatePipelineCache(device, &pcci, nullptr, &pipe_cache) != VK_SUCCESS)
+      pipe_cache = VK_NULL_HANDLE;
 
     VkCommandPoolCreateInfo cpci{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
     cpci.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
@@ -814,7 +936,6 @@ struct VulkanBackend::Impl {
     const int bench_skip = 0;
     const int bench_f = 0;
     bool compress_kv = true;
-    bool device_lost = false;
 
     static uint32_t slot_to_phys(uint32_t slot) {
       if (slot < 24) return slot;
@@ -838,7 +959,7 @@ struct VulkanBackend::Impl {
       pci.stage.pName = "main";
       pci.layout = pl;
       VkPipeline pipe = VK_NULL_HANDLE;
-      VkResult r = vkCreateComputePipelines(im->device, VK_NULL_HANDLE, 1, &pci, nullptr, &pipe);
+      VkResult r = vkCreateComputePipelines(im->device, im->pipe_cache, 1, &pci, nullptr, &pipe);
       vkDestroyShaderModule(im->device, mod, nullptr);
       if (r != VK_SUCCESS) {
         err = "graph vkCreateComputePipelines failed";
@@ -1246,7 +1367,7 @@ struct VulkanBackend::Impl {
     void destroy(Impl* owner) {
       if (!owner || owner->device == VK_NULL_HANDLE) return;
       VkDevice dev = owner->device;
-      vkDeviceWaitIdle(dev);
+      if (!owner->device_lost) vkDeviceWaitIdle(dev);
       for (int i = 0; i < GP_COUNT; ++i)
         if (pipes[i]) vkDestroyPipeline(dev, pipes[i], nullptr);
       if (pl) vkDestroyPipelineLayout(dev, pl, nullptr);
@@ -1260,7 +1381,9 @@ struct VulkanBackend::Impl {
     }
 
     void reset() {
-      if (im && im->device != VK_NULL_HANDLE) vkDeviceWaitIdle(im->device);
+      if (!im) return;
+      if (im->device_lost) return;   // memory contents are undefined after device loss
+      if (im->device != VK_NULL_HANDLE) vkDeviceWaitIdle(im->device);
       if (st_map) std::memset(st_map, 0, static_cast<size_t>(st_size));
       if (kv_map) std::memset(kv_map, 0, static_cast<size_t>(kv_size));
     }
@@ -1440,8 +1563,8 @@ struct VulkanBackend::Impl {
     uint32_t kv_nf5_mask = 0;
 
     bool step(const FV51Weights& w, uint32_t token_id, uint32_t pos, float* logits_out, std::string& err) {
-      if (device_lost) {
-        err = "Vulkan device lost; recreate the engine or reboot";
+      if (im->device_lost) {
+        err = "Vulkan device unusable after an earlier device error; recreate the engine or reboot";
         return false;
       }
       if (pos >= max_seq) {
@@ -1478,8 +1601,9 @@ struct VulkanBackend::Impl {
       }
       for (uint32_t phys = 18; phys < 24; ++phys) run_layer(phys, phys, false, 0, pos, nb, cfg);
 
-      // Head.
-      {
+      // Head: only needed when the caller asks for logits. Prompt tokens that
+      // throw the logits away skip the entire LM head (~7% of weights/token).
+      if (logits_out) {
         GPC_BlockMgRot hm{};
         hm.bs_off = o_bs; hm.partial_off = o_partial; hm.query_off = o_head_final_query;
         hm.base_row = 0; hm.n_rows = nb; hm.is_phys0 = 0; hm.has_mg = 0;
@@ -1508,34 +1632,22 @@ struct VulkanBackend::Impl {
       VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
       si.commandBufferCount = 1;
       si.pCommandBuffers = &im->cmd;
-      vkResetFences(im->device, 1, &im->fence);
-      auto t0 = std::chrono::steady_clock::now();
-      if (vkQueueSubmit(im->queue, 1, &si, im->fence) != VK_SUCCESS) { err = "vkQueueSubmit failed"; return false; }
-      VkResult fst = vkGetFenceStatus(im->device, im->fence);
-      uint32_t spin = 0;
-      while (fst == VK_NOT_READY) {
-        // Short spin (low-latency on unified memory) with a bounded timeout so a
-        // wedged GPU/driver surfaces as an error instead of hanging forever.
-        if ((++spin & 0x3ffffu) == 0u) {
-          if (std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() > 120.0) {
-            device_lost = true;
-            err = "Vulkan fence timeout (GPU may be wedged; try rebooting if Vulkan device is lost)";
-            return false;
-          }
-        }
-        fst = vkGetFenceStatus(im->device, im->fence);
+      if (vkResetFences(im->device, 1, &im->fence) != VK_SUCCESS) {
+        im->device_lost = true;
+        err = "vkResetFences failed";
+        return false;
       }
-      if (fst != VK_SUCCESS) {
-        fst = vkWaitForFences(im->device, 1, &im->fence, VK_TRUE, 5000000000ULL);
-        if (fst != VK_SUCCESS) {
-          if (fst == VK_ERROR_DEVICE_LOST) device_lost = true;
-          err = (fst == VK_ERROR_DEVICE_LOST)
-                    ? "Vulkan device lost (Aurora GPU fault); reboot required"
-                    : "vkWaitForFences failed";
-          return false;
-        }
+      const auto t0 = std::chrono::steady_clock::now();
+      const VkResult sr = vkQueueSubmit(im->queue, 1, &si, im->fence);
+      if (sr != VK_SUCCESS) {
+        im->device_lost = true;
+        err = (sr == VK_ERROR_DEVICE_LOST) ? "Vulkan device lost (Aurora GPU fault); reboot required"
+                                           : "vkQueueSubmit failed";
+        return false;
       }
-      auto t1 = std::chrono::steady_clock::now();
+      // Short spin for low latency, then a blocking wait with a bounded timeout.
+      if (!im->wait_for_fence(im->fence, true, err)) return false;
+      const auto t1 = std::chrono::steady_clock::now();
       last_ms = std::chrono::duration<double>(t1 - t0).count() * 1e3;
       im->wait_ms += last_ms;
       im->batches += 1;
@@ -1610,7 +1722,7 @@ struct VulkanBackend::Impl {
   void destroy() {
     graph_destroy();
     if (device != VK_NULL_HANDLE) {
-      vkDeviceWaitIdle(device);
+      if (!device_lost) vkDeviceWaitIdle(device);
       for (auto& c : chunks) {
         if (c.buf) vkDestroyBuffer(device, c.buf, nullptr);
         if (c.mem) vkFreeMemory(device, c.mem, nullptr);
@@ -1626,6 +1738,7 @@ struct VulkanBackend::Impl {
       if (pl) vkDestroyPipelineLayout(device, pl, nullptr);
       if (dsl) vkDestroyDescriptorSetLayout(device, dsl, nullptr);
       if (desc_pool) vkDestroyDescriptorPool(device, desc_pool, nullptr);
+      if (pipe_cache) vkDestroyPipelineCache(device, pipe_cache, nullptr);
       if (fence) vkDestroyFence(device, fence, nullptr);
       if (cmd_pool) vkDestroyCommandPool(device, cmd_pool, nullptr);
       vkDestroyDevice(device, nullptr);
@@ -1640,6 +1753,7 @@ struct VulkanBackend::Impl {
     dsl = VK_NULL_HANDLE;
     desc_pool = VK_NULL_HANDLE;
     fence = VK_NULL_HANDLE;
+    pipe_cache = VK_NULL_HANDLE;
     cmd_pool = VK_NULL_HANDLE;
     std::memset(pipelines, 0, sizeof(pipelines));
   }
@@ -1851,6 +1965,9 @@ bool VulkanBackend::graph_init(const FV51Weights& w, uint32_t max_seq, std::stri
   if (r) {
     graph_ok_ = true;
     graph_info_ = impl_->graph ? impl_->graph->info : std::string();
+  } else {
+    graph_ok_ = false;
+    graph_info_.clear();
   }
   return r;
 }

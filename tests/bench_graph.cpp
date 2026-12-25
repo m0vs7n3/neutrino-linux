@@ -28,8 +28,10 @@ int main(int argc, char** argv) {
   auto g1 = std::chrono::steady_clock::now();
   std::printf("graph init %.2fs: %s\n", std::chrono::duration<double>(g1-g0).count(), vk.graph_info().c_str());
   std::vector<float> logits(200058);
-  auto step = [&](uint32_t tok, uint32_t pos) {
-    if (!vk.graph_step(w, tok, pos, logits.data(), err)) { std::printf("step: %s\n", err.c_str()); std::exit(1); }
+  auto step = [&](uint32_t tok, uint32_t pos, bool want_logits = true) {
+    if (!vk.graph_step(w, tok, pos, want_logits ? logits.data() : nullptr, err)) {
+      std::printf("step: %s\n", err.c_str()); std::exit(1);
+    }
   };
   uint32_t pos = start_pos;
   uint32_t warmup = 2;
@@ -39,9 +41,9 @@ int main(int argc, char** argv) {
                 pos, nfill, warmup, ndec, max_seq);
     return 2;
   }
-  // fill context (prefill)
+  // Fill context (prefill) without logits, matching prompt processing in the engine.
   auto p0 = std::chrono::steady_clock::now();
-  for (uint32_t i = 0; i < nfill; ++i) step(100 + (i % 50), pos++);
+  for (uint32_t i = 0; i < nfill; ++i) step(100 + (i % 50), pos++, false);
   auto p1 = std::chrono::steady_clock::now();
   if (nfill) std::printf("prefill %u tokens: %.2f s -> %.2f tok/s (gpu last %.1f ms)\n", nfill,
       std::chrono::duration<double>(p1-p0).count(), nfill / std::chrono::duration<double>(p1-p0).count(), vk.graph_last_step_ms());

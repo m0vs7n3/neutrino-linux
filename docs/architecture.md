@@ -57,9 +57,9 @@ Two binaries/consumers sit on this core:
 - `build/libneutrino_ffi.so` (`src/ffi.cpp`) — the shared library used by
   `tools/neutrino.py` for `chat`, `bench`, and `serve`.
 
-The model assets are `assets/tokenizer/` (byte-identical `tokenizer.json`,
-`chat_template.jinja`, `config.json`) and the user-supplied, gitignored
-`models/neutrino-2-mac.weights`.
+The model assets are `assets/tokenizer/` (`tokenizer.json` unchanged,
+`chat_template.jinja` and `config.json` modified; see [`NOTICE`](../NOTICE))
+and the user-supplied, gitignored `models/neutrino-2-mac.weights`.
 
 ---
 

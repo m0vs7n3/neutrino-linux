@@ -310,7 +310,7 @@ class FirstServerTests(unittest.TestCase):
                        {"type": "function", "function": {"name": "x"}}]},
             {"tools": [{"type": "function", "function": {"name": "x", "parameters": "bad"}}]},
             {"tool_choice": "bogus"},
-            {"tool_choice": "auto"},
+            {"tool_choice": "required"},
             {"tools": [{"type": "function", "function": {"name": "x"}}],
              "tool_choice": {"type": "function", "function": {"name": "missing"}}},
             {"tools": [{"type": "function", "function": {"name": "x"}}],

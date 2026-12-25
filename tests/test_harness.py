@@ -384,7 +384,7 @@ def suite_adversarial(s: Suite) -> None:
         ("description non-str", [{"type": "function", "function": {"name": "x", "description": 1}}], None, "tools"),
         ("parameters non-dict", [{"type": "function", "function": {"name": "x", "parameters": "bad"}}], None, "tools"),
         ("tool_choice bogus", None, "bogus", "tool_choice"),
-        ("tool_choice without tools", None, "auto", "tool_choice"),
+        ("tool_choice required without tools", None, "required", "tool_choice"),
         ("named choice without tools", None, {"type": "function", "function": {"name": "x"}}, "tool_choice"),
         ("named choice missing name", tools, {"type": "function", "function": {}}, "tool_choice"),
         ("named choice unknown name", tools, {"type": "function", "function": {"name": "nope"}}, "tool_choice"),
@@ -1046,7 +1046,7 @@ def _suite_http_body(s: Suite) -> None:
             ("effort unknown", {"messages": [{"role": "user", "content": "hi"}], "reasoning_effort": "turbo"}, "reasoning_effort"),
             ("model int", {"messages": [{"role": "user", "content": "hi"}], "model": 7}, "model"),
             ("tools non-list", {"messages": [{"role": "user", "content": "hi"}], "tools": "bad"}, "tools"),
-            ("tool_choice no tools", {"messages": [{"role": "user", "content": "hi"}], "tool_choice": "auto"}, "tool_choice"),
+            ("tool_choice required no tools", {"messages": [{"role": "user", "content": "hi"}], "tool_choice": "required"}, "tool_choice"),
             ("stream_options bad", {"messages": [{"role": "user", "content": "hi"}], "stream_options": {"include_usage": "yes"}}, "stream_options"),
         ]
         for name, payload, needle in bad_payloads:
@@ -1152,8 +1152,9 @@ def _suite_http_body(s: Suite) -> None:
                     s.check("chat SSE usage totals",
                             u["total_tokens"] == u["prompt_tokens"] + u["completion_tokens"], u)
                 finish_chunk = chunks[finish_idx]
-                s.check("chat SSE finish chunk carries usage",
-                        isinstance(finish_chunk["choices"][0].get("usage"), dict), finish_chunk)
+                s.check("chat SSE finish chunk has no nonstandard usage field",
+                        "usage" not in finish_chunk["choices"][0]
+                        and "usage" not in finish_chunk, finish_chunk)
 
         # --- chat SSE without include_usage: no extra choices:[] chunk ---
         fake.set_seq(text_seq(tok, "Hi"))

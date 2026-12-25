@@ -37,3 +37,6 @@ jobs:
           if [ -f tests/test_harness.py ]; then
             .venv/bin/python tests/test_harness.py --json build/test-report.json
           fi
+          if [ -f scripts/deep_test.sh ]; then
+            ./scripts/deep_test.sh
+          fi
