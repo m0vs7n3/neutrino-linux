@@ -7,7 +7,6 @@ Thanks for helping make a fast, native Linux runtime for Neutrino-2!
 ```sh
 git clone https://github.com/m0vs7n3/neutrino-linux.git
 cd neutrino-linux
-cd neutrino-linux
 python3 -m venv .venv
 .venv/bin/pip install 'tokenizers>=0.20,<1.0' jinja2 numpy
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release

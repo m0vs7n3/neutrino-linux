@@ -79,7 +79,6 @@ and are not redistributed here.
 ```bash
 git clone https://github.com/m0vs7n3/neutrino-linux.git
 cd neutrino-linux
-cd neutrino-linux
 
 # Option A: uv (recommended in the original environment)
 uv venv .venv

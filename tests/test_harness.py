@@ -1819,8 +1819,8 @@ def main(argv: list[str] | None = None) -> int:
         "harness": "tests/test_harness.py",
         "version": nv.VERSION,
         "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        "root": str(ROOT),
-        "python": sys.executable,
+        "root": ".",
+        "python": os.path.basename(sys.executable),
         "flags": {
             "gpu": bool(args.gpu), "server_full": bool(args.server_full),
             "needle": bool(args.needle), "full": bool(args.full),
