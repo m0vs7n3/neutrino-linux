@@ -50,6 +50,8 @@ class VulkanBackend {
   bool graph_step(const FV51Weights& w, uint32_t token_id, uint32_t pos, float* logits_out,
                   std::string& err);
   void graph_reset();
+  bool graph_save_state(std::string& err);
+  bool graph_restore_state(std::string& err);
   uint64_t graph_kv_bytes() const;
   double graph_last_step_ms() const;
   std::string graph_info() const;

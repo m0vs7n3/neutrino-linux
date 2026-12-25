@@ -32,10 +32,15 @@ install -m755 "$ROOT/build/libneutrino_ffi.so" "$LIBDIR/libneutrino_ffi.so"
 # launcher keeps working if the source checkout is moved (weights stay wherever
 # the user keeps them; override with --weights or NEUTRINO_WEIGHTS).
 APPDIR="$LIBDIR/app"
-mkdir -p "$APPDIR/tools" "$APPDIR/assets"
+mkdir -p "$APPDIR/tools" "$APPDIR/assets" "$APPDIR/third_party"
 cp -f "$ROOT/tools/neutrino.py" "$APPDIR/tools/neutrino.py"
 rm -rf "$APPDIR/assets/tokenizer"
 cp -R "$ROOT/assets/tokenizer" "$APPDIR/assets/tokenizer"
+# Keep the model-material licenses/attribution with the installed tokenizer assets.
+for f in LICENSE NOTICE MODEL_LICENSE.md; do
+  [ -f "$ROOT/$f" ] && cp -f "$ROOT/$f" "$APPDIR/$f"
+done
+[ -f "$ROOT/third_party/Apache-2.0.txt" ] && cp -f "$ROOT/third_party/Apache-2.0.txt" "$APPDIR/third_party/Apache-2.0.txt"
 cat > "$BINDIR/neutrino" <<LAUNCHER
 #!/bin/sh
 export NEUTRINO_LIB="\${NEUTRINO_LIB:-$LIBDIR/libneutrino_ffi.so}"

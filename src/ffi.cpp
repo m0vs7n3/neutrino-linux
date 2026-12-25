@@ -102,6 +102,50 @@ uint32_t n2_max_seq(N2Engine* h) {
   try { return h ? h->engine.max_seq() : 0; } catch (...) { return 0; }
 }
 
+int n2_save_state(N2Engine* h) {
+  if (!h) return -1;
+  try {
+    std::string err;
+    if (!h->engine.save_state(err)) {
+      h->last_error = err;
+      return -1;
+    }
+    return 0;
+  } catch (const std::exception& e) {
+    h->last_error = std::string("save_state failed: ") + e.what();
+    return -1;
+  } catch (...) {
+    h->last_error = "save_state failed: unknown native exception";
+    return -1;
+  }
+}
+
+int n2_restore_state(N2Engine* h) {
+  if (!h) return -1;
+  try {
+    std::string err;
+    if (!h->engine.restore_state(err)) {
+      h->last_error = err;
+      return -1;
+    }
+    return 0;
+  } catch (const std::exception& e) {
+    h->last_error = std::string("restore_state failed: ") + e.what();
+    return -1;
+  } catch (...) {
+    h->last_error = "restore_state failed: unknown native exception";
+    return -1;
+  }
+}
+
+int n2_has_saved_state(N2Engine* h) {
+  try { return h && h->engine.has_saved_state() ? 1 : 0; } catch (...) { return 0; }
+}
+
+uint32_t n2_saved_pos(N2Engine* h) {
+  try { return h ? h->engine.saved_pos() : 0; } catch (...) { return 0; }
+}
+
 uint64_t n2_kv_bytes(N2Engine* h) {
   try { return h ? h->engine.kv_bytes() : 0; } catch (...) { return 0; }
 }

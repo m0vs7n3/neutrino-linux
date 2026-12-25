@@ -219,7 +219,10 @@ Non-streaming response has the usual shape plus `fermion_stats`:
 
 `message` may also include `reasoning_content` and/or `tool_calls`
 (`[{"id":"call_...","type":"function","function":{"name":"...","arguments":"{...}"}}]`).
-`finish_reason` is `stop`, `length`, or `tool_calls`.
+`finish_reason` is `stop`, `length`, or `tool_calls`. `fermion_stats.cache_source`
+is `"cold"`, `"previous_turn"` (live engine state held more of the prompt), or
+`"prompt_state"` (restored prompt-end snapshot); `cached_tokens` counts prompt
+tokens reused from either state and `prefill_new_tokens` is the remainder.
 
 #### Streaming (`stream: true`)
 

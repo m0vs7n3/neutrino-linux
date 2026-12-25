@@ -48,5 +48,8 @@ run_step "test_frontend" "$PY" tests/test_frontend.py
 run_step "test_fuzz" "$PY" tests/test_fuzz.py
 run_step "test_security" "$PY" tests/test_security.py
 run_step "test_harness" "$PY" tests/test_harness.py "$@"
+if [ -f "$ROOT/scripts/deep_test.sh" ]; then
+    run_step "deep_offline" "$ROOT/scripts/deep_test.sh"
+fi
 
 exit "$status"

@@ -37,6 +37,12 @@ class EngineCPU {
   uint32_t pos() const { return pos_; }
   uint32_t max_seq() const { return max_seq_; }
   size_t kv_bytes() const;
+  // Prompt-state snapshot: saves/restores local KV rings and per-pass recurrent
+  // states at the current position. Global KV slots below pos stay in place.
+  bool save_state(std::string& err);
+  bool restore_state(std::string& err);
+  bool has_saved_state() const { return has_snapshot_; }
+  uint32_t saved_pos() const { return snapshot_pos_; }
   // Count of positions currently in the context.
   bool step(uint32_t token_id, float* logits_out, std::string& err);
 
@@ -65,6 +71,10 @@ class EngineCPU {
   uint32_t n_blocks_ = 0;
   std::unique_ptr<ThreadPool> pool_;
   std::vector<PassKV> passes_;
+  bool has_snapshot_ = false;
+  uint32_t snapshot_pos_ = 0;
+  std::vector<float> snapshot_states_;
+  std::vector<fp16_t> snapshot_local_kv_;
 
   // Per-token scratch.
   std::vector<float> partial_;

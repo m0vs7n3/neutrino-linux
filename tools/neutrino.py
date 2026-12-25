@@ -111,6 +111,14 @@ class NativeEngine:
         L.n2_step.restype = ctypes.c_int
         L.n2_last_error.argtypes = [ctypes.c_void_p]
         L.n2_last_error.restype = ctypes.c_char_p
+        L.n2_save_state.argtypes = [ctypes.c_void_p]
+        L.n2_save_state.restype = ctypes.c_int
+        L.n2_restore_state.argtypes = [ctypes.c_void_p]
+        L.n2_restore_state.restype = ctypes.c_int
+        L.n2_has_saved_state.argtypes = [ctypes.c_void_p]
+        L.n2_has_saved_state.restype = ctypes.c_int
+        L.n2_saved_pos.argtypes = [ctypes.c_void_p]
+        L.n2_saved_pos.restype = ctypes.c_uint32
         err = ctypes.create_string_buffer(512)
         mode = {"cpu": 0, "vulkan": 1, "auto": 2}.get(str(backend).lower())
         if mode is None:
@@ -141,6 +149,20 @@ class NativeEngine:
 
     def last_error(self) -> str:
         return self.lib.n2_last_error(self.handle).decode()
+
+    def save_state(self) -> None:
+        if self.lib.n2_save_state(self.handle) != 0:
+            raise RuntimeError(self.last_error())
+
+    def restore_state(self) -> None:
+        if self.lib.n2_restore_state(self.handle) != 0:
+            raise RuntimeError(self.last_error())
+
+    def has_saved_state(self) -> bool:
+        return bool(self.lib.n2_has_saved_state(self.handle))
+
+    def saved_pos(self) -> int:
+        return int(self.lib.n2_saved_pos(self.handle))
 
     def step(self, token: int, want_logits: bool = True) -> Optional[np.ndarray]:
         r = self.lib.n2_step(self.handle, int(token), self._logits_ptr if want_logits else None)
@@ -724,6 +746,8 @@ class Generator:
         self.tok = tok
         self._lock = threading.Lock()
         self.held: Optional[list[int]] = None       # tokens the engine has seen since the last reset
+        self.saved_prompt: Optional[list[int]] = None  # prompt-end snapshot tokens
+        self.saved_logits: Optional[np.ndarray] = None
         self.failed: Optional[str] = None           # set once the engine has failed, never cleared
 
     def _call(self, method, *args, **kwargs):
@@ -774,23 +798,67 @@ class Generator:
             if self.failed:                         # even reset() may hang on a lost GPU
                 raise RuntimeError(f"the engine has failed: {self.failed}")
             held, self.held = self.held, None       # stays None if this request fails half way
-            if not held or len(held) >= len(prompt_ids) or prompt_ids[:len(held)] != held:
-                held = []
-                self._call(self.engine.reset)
-            cached = len(held)
+            has_snap_api = (hasattr(self.engine, "save_state")
+                            and hasattr(self.engine, "restore_state")
+                            and hasattr(self.engine, "has_saved_state"))
+            restored_snapshot = False
+            cached = 0
+            last_logits = None
+            if held and len(held) < len(prompt_ids) and prompt_ids[:len(held)] == held:
+                # The live engine state already contains this whole prefix.
+                cached = len(held)
+                held = list(held)
+            else:
+                if (has_snap_api and self.saved_prompt is not None and self.saved_logits is not None
+                        and self.engine.has_saved_state()
+                        and len(self.saved_prompt) <= len(prompt_ids)
+                        and prompt_ids[:len(self.saved_prompt)] == self.saved_prompt):
+                    # Restore the prompt-end snapshot (e.g. a new turn that shares the
+                    # previous system+tools+first user turn but diverges later).
+                    try:
+                        self.engine.restore_state()
+                        restored_snapshot = True
+                        cached = len(self.saved_prompt)
+                        held = list(self.saved_prompt)
+                        if len(prompt_ids) == cached:
+                            last_logits = self.saved_logits.copy()
+                    except Exception:
+                        restored_snapshot = False
+                        cached = 0
+                        held = []
+                        last_logits = None
+                if not restored_snapshot:
+                    held = []
+                    self._call(self.engine.reset)
+                    self.saved_prompt = None
+                    self.saved_logits = None
+                    cached = 0
             if _is_cancelled(cancel):
                 raise GenerationCancelled()
             t0 = beat = time.perf_counter()
-            last_logits = None
-            for i, tid in enumerate(prompt_ids[cached:], cached):
-                last_logits = self._call(self.engine.step, tid, want_logits=(i == len(prompt_ids) - 1))
-                held.append(tid)
-                if _is_cancelled(cancel):
-                    raise GenerationCancelled()
-                if time.perf_counter() - beat > 5.0:
-                    beat = time.perf_counter()
-                    yield {"type": "progress"}
+            if last_logits is None:
+                for i, tid in enumerate(prompt_ids[cached:], cached):
+                    last_logits = self._call(self.engine.step, tid, want_logits=(i == len(prompt_ids) - 1))
+                    held.append(tid)
+                    if _is_cancelled(cancel):
+                        raise GenerationCancelled()
+                    if time.perf_counter() - beat > 5.0:
+                        beat = time.perf_counter()
+                        yield {"type": "progress"}
+            else:
+                held = list(prompt_ids)
             t1 = time.perf_counter()
+            # Save the prompt-end state before decoding so later turns can reuse it.
+            # Saving is an optimization: a failure (e.g. temporary OOM) must not poison
+            # the engine; a real device error still surfaces on the next decode step.
+            if has_snap_api and not (restored_snapshot and cached == len(prompt_ids)):
+                try:
+                    self.engine.save_state()
+                    self.saved_prompt = list(prompt_ids)
+                    self.saved_logits = last_logits.copy()
+                except Exception:
+                    self.saved_prompt = None
+                    self.saved_logits = None
 
             generated: list[int] = []
             forced_queue: list[int] = []
@@ -958,7 +1026,8 @@ class Generator:
                 "forced_summary": forced_summary,
                 "repetition_stopped": repetition_stopped,
                 "spec_active": False,
-                "cache_source": "previous_turn" if cached else "cold",
+                "cache_source": ("prompt_state" if restored_snapshot
+                                 else ("previous_turn" if cached else "cold")),
             }
             self.held = held
             yield {"type": "done", "result": result, "stats": stats}
@@ -2789,6 +2858,11 @@ class NeutrinoHandler(BaseHTTPRequestHandler):
                 "store": False,
                 "truncation": "disabled",
                 "metadata": {},
+                "reasoning": {"effort": parsed.get("effort", "medium"), "summary": None},
+                "text": {"format": {"type": "text"}},
+                "temperature": parsed.get("temperature"),
+                "top_p": parsed.get("top_p"),
+                "user": req.get("user") if isinstance(req.get("user"), str) else None,
                 "usage": {
                     "input_tokens": result.prompt_tokens,
                     "output_tokens": result.completion_tokens,

@@ -187,6 +187,30 @@ class FakeEngine:
         return arr
 
 
+class SnapshotFakeEngine(FakeEngine):
+    """FakeEngine with prompt-state save/restore, like NativeEngine."""
+
+    def __init__(self, *a, **kw):
+        super().__init__(*a, **kw)
+        self.saved = None
+
+    def reset(self) -> None:
+        super().reset()
+        self.tokens_seen.clear()
+        self.saved = None
+
+    def save_state(self) -> None:
+        self.saved = (self.i, list(self.tokens_seen))
+
+    def restore_state(self) -> None:
+        if self.saved is None:
+            raise RuntimeError("no saved prompt state")
+        self.i, self.tokens_seen = self.saved[0], list(self.saved[1])
+
+    def has_saved_state(self) -> bool:
+        return self.saved is not None
+
+
 class NaNEngine(FakeEngine):
     def __init__(self, *a, all_nan=False, **kw):
         super().__init__(*a, **kw)
@@ -1315,6 +1339,14 @@ def section_http_hardening(t: T) -> None:
 # (c) Generator prompt cache
 # ---------------------------------------------------------------------------
 def section_prompt_cache(t: T) -> None:
+    # returned prompt text restores shielded markers (no internal placeholders leak)
+    ids_sh, txt_sh = tok.encode_messages(
+        [{"role": "user", "content": "say <|message_model|> literally"}],
+        reasoning_effort="none")
+    t.ok("encode_messages returns restored prompt text",
+         "<|message_model|>" in txt_sh and re.search(r"\[\[[0-9a-f]{32}:", txt_sh) is None
+         and len(ids_sh) > 0, txt_sh[-120:])
+
     # direct generator cache correctness
     eng = FakeEngine(max_seq=2048)
     gen = nv.Generator(eng, tok)
@@ -1357,6 +1389,97 @@ def section_prompt_cache(t: T) -> None:
          and eng.step_count == len(X) + len(r2.generated_ids)
          and stats2["prefill_new_tokens"] == len(X),
          (eng.step_count, len(X), len(r2.generated_ids), eng.tokens_seen[:20], X[:5]))
+
+    # prompt-end snapshot restore: new prompt shares the old prompt prefix but
+    # diverges before the end of the old generated tokens
+    seng = SnapshotFakeEngine(max_seq=2048)
+    sgen = nv.Generator(seng, tok)
+    seng.set_seq(text_seq("Answer one"))
+    sr1 = sgen.generate([], reasoning_effort="none", prompt_override=(P, "hi<|content_text|>"),
+                        max_tokens=50, temperature=0.0)
+    t.ok("snapshot saved after cold prompt", seng.has_saved_state() and seng.saved[1] == P,
+         (seng.saved[1][:5] if seng.saved else None, len(P)))
+    assert sr1.generated_ids
+    Q_snap = P + [sr1.generated_ids[0] ^ 1] + X
+    seng.reset_count = 0
+    seng.step_count = 0
+    seng.tokens_seen.clear()
+    seng.set_seq(text_seq("Answer two"))
+    evs = list(sgen.generate_stream([], reasoning_effort="none",
+                                    prompt_override=(Q_snap, "hi<|content_text|>"),
+                                    max_tokens=50, temperature=0.0))
+    sr2 = evs[-1]["result"]
+    sstats2 = evs[-1]["stats"]
+    t.ok("diverging turn restores prompt-end snapshot without reset",
+         sr2.cached_tokens == len(P) and seng.reset_count == 0
+         and sstats2["cache_source"] == "prompt_state"
+         and sstats2["prefill_new_tokens"] == len(Q_snap) - len(P)
+         and seng.tokens_seen[:len(Q_snap)] == Q_snap
+         and seng.step_count == len(Q_snap) - len(P) + len(sr2.generated_ids),
+         (sr2.cached_tokens, len(P), seng.reset_count, sstats2, seng.step_count))
+    # exact prompt repeat restores snapshot and skips both prefill and decode of logits
+    seng.reset_count = 0
+    seng.step_count = 0
+    seng.tokens_seen.clear()
+    seng.set_seq(text_seq("Answer two"))
+    evs3 = list(sgen.generate_stream([], reasoning_effort="none",
+                                     prompt_override=(Q_snap, "hi<|content_text|>"),
+                                     max_tokens=50, temperature=0.0))
+    sr3 = evs3[-1]["result"]
+    sstats3 = evs3[-1]["stats"]
+    t.ok("identical prompt restores snapshot and saved logits",
+         sr3.cached_tokens == len(Q_snap) and sstats3["prefill_new_tokens"] == 0
+         and sstats3["cache_source"] == "prompt_state" and seng.reset_count == 0
+         and sr3.generated_ids == sr2.generated_ids
+         and seng.step_count == len(sr3.generated_ids),
+         (sr3.cached_tokens, len(Q_snap), sstats3, seng.step_count, len(sr3.generated_ids)))
+    # cancellation right after the prompt snapshot leaves the snapshot reusable
+    class CancelAfterSnapshot(SnapshotFakeEngine):
+        def __init__(self, *a, **kw):
+            super().__init__(*a, **kw)
+            self.cancel_ev = None
+
+        def save_state(self):
+            super().save_state()
+            if self.cancel_ev is not None:
+                self.cancel_ev.set()
+
+    ceng = CancelAfterSnapshot(max_seq=2048)
+    cgen = nv.Generator(ceng, tok)
+    ev = threading.Event()
+    ceng.cancel_ev = ev
+    ceng.set_seq(text_seq("Answer two"))
+    cancelled = False
+    try:
+        list(cgen.generate_stream([], reasoning_effort="none",
+                                  prompt_override=(Q_snap, "hi<|content_text|>"),
+                                  max_tokens=50, temperature=0.0,
+                                  cancel=lambda: ev.is_set()))
+    except nv.GenerationCancelled:
+        cancelled = True
+    held_after_cancel = cgen.held
+    ceng.cancel_ev = None
+    ceng.set_seq(text_seq("Answer two"))
+    ceng.reset_count = 0
+    cr = cgen.generate([], reasoning_effort="none",
+                       prompt_override=(Q_snap, "hi<|content_text|>"),
+                       max_tokens=50, temperature=0.0)
+    t.ok("cancelled decode still allows snapshot restore",
+         cancelled and held_after_cancel is None and ceng.has_saved_state()
+         and cr.cached_tokens == len(Q_snap) and ceng.reset_count == 0,
+         (cancelled, held_after_cancel, ceng.has_saved_state(), cr.cached_tokens,
+          len(Q_snap), ceng.reset_count))
+
+    # a diverging prefix resets and invalidates the snapshot
+    seng.reset_count = 0
+    seng.set_seq(text_seq("fresh"))
+    sgen.generate([], reasoning_effort="none",
+                  prompt_override=([Q_snap[0] ^ 1] + Q_snap, "hi<|content_text|>"),
+                  max_tokens=8, temperature=0.0)
+    t.ok("diverging prefix resets and replaces snapshot with new prompt",
+         seng.reset_count == 1 and seng.has_saved_state()
+         and seng.saved[1][:3] == [Q_snap[0] ^ 1] + Q_snap[:2],
+         (seng.reset_count, seng.saved[1][:3] if seng.saved else None))
 
     # changed prompt anywhere resets and reports cold
     Q_bad = H[:-1] + [H[-1] ^ 1] + X  # same length, diverges at the end of old held

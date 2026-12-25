@@ -568,12 +568,12 @@ The 8K needle run and the final post-reboot verification are in
 | `tools/inspect_weights.py` | Manifest/tensor validation utility |
 | `tests/test_kernels.cpp` | Synthetic kernel tests (FWHT, RMSNorm, block AttnRes, NF4 reference, hybrid codes) |
 | `tests/test_vulkan.cpp`, `tests/test_graph.cpp`, `tests/bench_graph.cpp` | Real-weight matvec parity, full-graph parity, and KV/RSS/position-stepped decode benchmark |
-| `tests/test_frontend.py`, `tests/test_fuzz.py`, `tests/test_security.py`, `tests/test_harness.py` | Tokenizer/chat-template/parser tests; error-handling fuzz tests; input-hardening/security tests; offline self-contained fake-engine server/CLI swarm harness |
+| `tests/test_frontend.py`, `tests/test_fuzz.py`, `tests/test_security.py`, `tests/test_harness.py`, `tests/test_deep.py`, `tests/fake_weights.py` | Tokenizer/chat-template/parser tests; error-handling fuzz tests; input-hardening/security tests; offline self-contained fake-engine server/CLI swarm harness; deep offline regression suite (388 checks incl. fake weights loader) |
 | `tests/test_server.py`, `tests/test_parity.py` | HTTP API/auth/SSE/queue/cancel/metrics tests; CPU vs Vulkan fixture parity |
 | `tests/parity_runner.py` | Runs a fixed token fixture on one backend and dumps logits |
-| `scripts/` | `download_weights.sh`, `install_local.sh`, `verify_all.sh`, `swarm_test.sh`, `bench_contexts.sh`, `needle_test.py`, `neutrino.service` |
+| `scripts/` | `download_weights.sh`, `install_local.sh`, `verify_all.sh`, `swarm_test.sh`, `deep_test.sh`, `validate_shaders.sh`, `bench_contexts.sh`, `needle_test.py`, `neutrino.service` |
 | `Makefile` | Optional convenience targets: `make build`, `install`, `download`, `test`, `test-gpu`, `test-full`, `bench`, `bench-contexts`, `needle`, `clean` |
-| `assets/tokenizer/` | Byte-identical copies of the bundled `tokenizer.json` (200,058 tokens), `chat_template.jinja`, `config.json` |
+| `assets/tokenizer/` | Bundled model assets (200,058-token `tokenizer.json` unchanged; `chat_template.jinja` and `config.json` modified — see [`NOTICE`](NOTICE)) |
 | `models/neutrino-2-mac.weights` | Real weights (gitignored; user-supplied) |
 | `docs/` | [`spec.md`](docs/spec.md), [`architecture.md`](docs/architecture.md), [`api.md`](docs/api.md), [`compressed_kv.md`](docs/compressed_kv.md), [`draft_head.md`](docs/draft_head.md), [`benchmarks.json`](docs/benchmarks.json), [`verification.md`](docs/verification.md), [`troubleshooting.md`](docs/troubleshooting.md) |
 

@@ -108,6 +108,12 @@ bool EngineCPU::init(const FV51Weights* weights, uint32_t max_seq, uint32_t n_th
   xrot_head_h_.assign(kD, 0);
   dn_rot8_.assign(8 * kI, 0.0f);
 
+  has_snapshot_ = false;
+  snapshot_pos_ = 0;
+  snapshot_states_.clear();
+  snapshot_states_.shrink_to_fit();
+  snapshot_local_kv_.clear();
+  snapshot_local_kv_.shrink_to_fit();
   graph_ = false;
   graph_error_.clear();
   if (vk_ && vk_->ok()) {
@@ -145,6 +151,8 @@ bool EngineCPU::init(const FV51Weights* weights, uint32_t max_seq, uint32_t n_th
 void EngineCPU::reset() {
   pos_ = 0;
   n_blocks_ = 0;
+  has_snapshot_ = false;
+  snapshot_pos_ = 0;
   if (graph_ && vk_) vk_->graph_reset();
   for (auto& kv : passes_) {
     std::fill(kv.k_state.begin(), kv.k_state.end(), 0.0f);
@@ -152,6 +160,89 @@ void EngineCPU::reset() {
     std::fill(kv.o_state.begin(), kv.o_state.end(), 0.0f);
     std::fill(kv.m_state.begin(), kv.m_state.end(), 0.0f);
   }
+}
+
+bool EngineCPU::save_state(std::string& err) {
+  if (!w_) { err = "engine not initialized"; return false; }
+  if (graph_ && vk_) {
+    if (!vk_->graph_save_state(err)) return false;
+    snapshot_pos_ = pos_;
+    has_snapshot_ = true;
+    return true;
+  }
+  size_t state_need = 0, kv_need = 0;
+  for (const auto& kv : passes_) {
+    state_need += kv.k_state.size() + kv.v_state.size() + kv.o_state.size() + kv.m_state.size();
+    if (kv.is_local) kv_need += kv.k.size() + kv.v.size();
+  }
+  snapshot_states_.resize(state_need);
+  snapshot_local_kv_.resize(kv_need);
+  size_t so = 0, ko = 0;
+  for (const auto& kv : passes_) {
+    auto put_state = [&](const std::vector<float>& src) {
+      if (!src.empty()) std::memcpy(snapshot_states_.data() + so, src.data(),
+                                    src.size() * sizeof(float));
+      so += src.size();
+    };
+    put_state(kv.k_state);
+    put_state(kv.v_state);
+    put_state(kv.o_state);
+    put_state(kv.m_state);
+    if (kv.is_local) {
+      if (!kv.k.empty()) std::memcpy(snapshot_local_kv_.data() + ko, kv.k.data(),
+                                    kv.k.size() * sizeof(fp16_t));
+      ko += kv.k.size();
+      if (!kv.v.empty()) std::memcpy(snapshot_local_kv_.data() + ko, kv.v.data(),
+                                    kv.v.size() * sizeof(fp16_t));
+      ko += kv.v.size();
+    }
+  }
+  snapshot_pos_ = pos_;
+  has_snapshot_ = true;
+  return true;
+}
+
+bool EngineCPU::restore_state(std::string& err) {
+  if (!w_) { err = "engine not initialized"; return false; }
+  if (!has_snapshot_) { err = "no saved prompt state"; return false; }
+  if (graph_ && vk_) {
+    if (!vk_->graph_restore_state(err)) return false;
+    pos_ = snapshot_pos_;
+    n_blocks_ = 0;
+    return true;
+  }
+  size_t state_need = 0, kv_need = 0;
+  for (const auto& kv : passes_) {
+    state_need += kv.k_state.size() + kv.v_state.size() + kv.o_state.size() + kv.m_state.size();
+    if (kv.is_local) kv_need += kv.k.size() + kv.v.size();
+  }
+  if (snapshot_states_.size() != state_need || snapshot_local_kv_.size() != kv_need) {
+    err = "saved prompt state does not match engine layout";
+    return false;
+  }
+  size_t so = 0, ko = 0;
+  for (auto& kv : passes_) {
+    auto get_state = [&](std::vector<float>& dst) {
+      if (!dst.empty()) std::memcpy(dst.data(), snapshot_states_.data() + so,
+                                    dst.size() * sizeof(float));
+      so += dst.size();
+    };
+    get_state(kv.k_state);
+    get_state(kv.v_state);
+    get_state(kv.o_state);
+    get_state(kv.m_state);
+    if (kv.is_local) {
+      if (!kv.k.empty()) std::memcpy(kv.k.data(), snapshot_local_kv_.data() + ko,
+                                    kv.k.size() * sizeof(fp16_t));
+      ko += kv.k.size();
+      if (!kv.v.empty()) std::memcpy(kv.v.data(), snapshot_local_kv_.data() + ko,
+                                    kv.v.size() * sizeof(fp16_t));
+      ko += kv.v.size();
+    }
+  }
+  pos_ = snapshot_pos_;
+  n_blocks_ = 0;
+  return true;
 }
 
 size_t EngineCPU::kv_bytes() const {

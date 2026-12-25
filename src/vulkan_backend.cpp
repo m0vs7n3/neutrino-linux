@@ -914,6 +914,8 @@ struct VulkanBackend::Impl {
     uint8_t* s_map = nullptr;
     uint8_t* kv_map = nullptr;
     float* st_map = nullptr;
+    std::vector<float> saved_st;
+    std::vector<uint8_t> saved_local_kv;
     uint64_t s_size = 0, kv_size = 0, st_size = 0;
     uint32_t max_seq = 0, max_chunks = 0;
     uint32_t pkv_half[48] = {}, pcap[48] = {}, pstate[48] = {};
@@ -1388,6 +1390,60 @@ struct VulkanBackend::Impl {
       if (kv_map) std::memset(kv_map, 0, static_cast<size_t>(kv_size));
     }
 
+    bool save_state(std::string& err) {
+      if (!im || im->device_lost) {
+        err = "Vulkan device unusable; cannot save prompt state";
+        return false;
+      }
+      if (!st_map || !kv_map) { err = "graph not initialized"; return false; }
+      saved_st.resize(static_cast<size_t>(st_size) / sizeof(float));
+      std::memcpy(saved_st.data(), st_map, static_cast<size_t>(st_size));
+      size_t need = 0;
+      for (uint32_t s = 0; s < 48; ++s)
+        if (plocal[s]) need += static_cast<size_t>(pcap[s]) * 4096ull;
+      saved_local_kv.resize(need);
+      size_t off = 0;
+      for (uint32_t s = 0; s < 48; ++s) {
+        if (!plocal[s]) continue;
+        const size_t bytes = static_cast<size_t>(pcap[s]) * 4096ull;
+        const size_t src = static_cast<size_t>(pkv_half[s]) * 2ull;
+        if (src + bytes > kv_size) { err = "graph KV layout mismatch"; return false; }
+        std::memcpy(saved_local_kv.data() + off, kv_map + src, bytes);
+        off += bytes;
+      }
+      return true;
+    }
+
+    bool restore_state(std::string& err) {
+      if (!im || im->device_lost) {
+        err = "Vulkan device unusable; cannot restore prompt state";
+        return false;
+      }
+      if (!st_map || !kv_map) { err = "graph not initialized"; return false; }
+      if (saved_st.size() * sizeof(float) != st_size) {
+        err = "no saved graph prompt state";
+        return false;
+      }
+      size_t need = 0;
+      for (uint32_t s = 0; s < 48; ++s)
+        if (plocal[s]) need += static_cast<size_t>(pcap[s]) * 4096ull;
+      if (saved_local_kv.size() != need) {
+        err = "no saved graph local KV state";
+        return false;
+      }
+      std::memcpy(st_map, saved_st.data(), static_cast<size_t>(st_size));
+      size_t off = 0;
+      for (uint32_t s = 0; s < 48; ++s) {
+        if (!plocal[s]) continue;
+        const size_t bytes = static_cast<size_t>(pcap[s]) * 4096ull;
+        const size_t dst = static_cast<size_t>(pkv_half[s]) * 2ull;
+        if (dst + bytes > kv_size) { err = "graph KV layout mismatch"; return false; }
+        std::memcpy(kv_map + dst, saved_local_kv.data() + off, bytes);
+        off += bytes;
+      }
+      return true;
+    }
+
     void run_layer(uint32_t phys, uint32_t slot, bool has_mg, uint32_t msg_idx,
                    uint32_t pos, uint32_t& nb, const ModelConfig& cfg) {
       const LayerOff& q = lo[phys];
@@ -1711,6 +1767,16 @@ struct VulkanBackend::Impl {
 
   void graph_reset() { if (graph) graph->reset(); }
 
+  bool graph_save_state(std::string& err) {
+    if (!graph) { err = "graph not initialized"; return false; }
+    return graph->save_state(err);
+  }
+
+  bool graph_restore_state(std::string& err) {
+    if (!graph) { err = "graph not initialized"; return false; }
+    return graph->restore_state(err);
+  }
+
   void graph_destroy() {
     if (graph) {
       graph->destroy(this);
@@ -1983,6 +2049,16 @@ bool VulkanBackend::graph_step(const FV51Weights& w, uint32_t token_id, uint32_t
 
 void VulkanBackend::graph_reset() {
   if (impl_) impl_->graph_reset();
+}
+
+bool VulkanBackend::graph_save_state(std::string& err) {
+  if (!ok_ || !impl_) { err = "vulkan backend not initialized"; return false; }
+  return impl_->graph_save_state(err);
+}
+
+bool VulkanBackend::graph_restore_state(std::string& err) {
+  if (!ok_ || !impl_) { err = "vulkan backend not initialized"; return false; }
+  return impl_->graph_restore_state(err);
 }
 
 uint64_t VulkanBackend::graph_kv_bytes() const {

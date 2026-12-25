@@ -1,5 +1,37 @@
 # Changelog
 
+## Unreleased (swarm review round 2)
+
+- **Prompt-state cache:** `n2_save_state`/`n2_restore_state` snapshot local KV
+  rings + per-pass conv states at prompt end; multi-turn prompts that share a
+  prompt prefix restore in ~ms instead of re-prefilling. Exact repeated prompts
+  reuse saved logits; stats report `cache_source: "prompt_state"`.
+- **Faster prompt prefill:** Vulkan graph skips the entire LM head when logits
+  are not requested (~13% faster prompt-step GPU time in `bench_graph`).
+- **CPU NEON:** NEON implementations of NF4/NF5/NF3 quantized matvec kernels on
+  aarch64 (scalar fallback on x86_64), with reference tests for all three.
+- **Vulkan robustness:** pipeline cache, per-device capability/queue/memory
+  checks with graph-capable ranking, latched device-loss state, bounded fence
+  timeout, safe reset/destroy after device loss, clearer graph-init status.
+- **Loader hardening:** bounded NUL-terminated header JSON parsing with
+  trailing-junk rejection; tensor offsets must start after the header; strict
+  dtype, shape/nbytes and duplicate-name validation.
+- **Server hardening/compatibility:** duplicate `Content-Length`/TE rejection;
+  strict single `Host` + `Origin` rules including `OPTIONS` through the normal
+  dispatcher; idle-connection state lock fixes; non-finite logits mark engine
+  failed; guaranteed shutdown initiation before 500 is sent; SSE usage now only
+  in the top-level `include_usage` chunk; Responses accepts prior
+  `output_text`/`refusal` content and validates function-call items; explicit
+  400s for unsupported parameters; `tool_choice: "auto"` allowed with no tools;
+  Responses response schema fills required fields.
+- **Licensing/docs:** canonical MIT text in `LICENSE`; full Fermion Community
+  License 1.1 in `MODEL_LICENSE.md`; Apache-2.0 copy in
+  `third_party/Apache-2.0.txt`; corrected NOTICE/README for modified bundled
+  assets and "Powered by Neutrino, Fermion Research" attribution.
+- **Tests/CI:** `tests/test_deep.py` offline regression suite (388 checks:
+  validation, HTTP hardening, prompt cache/snapshot, fake-weights loader,
+  shader/source sanity) wired into CI, `verify_all.sh`, and `swarm_test.sh`.
+
 ## Unreleased (external review fixes, items 1-21)
 
 Applied the tested fixes from the independent review handoff (commit `ce50348`):

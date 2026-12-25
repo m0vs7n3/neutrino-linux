@@ -230,6 +230,29 @@ token on test-graph steps (token 0 / 9707 / 13: cosine 0.9995108 / 0.9987567 /
 (`prompt_2plus2` cosine 0.9938741, `embedding_tiers` 0.99746551); fp16 A/B
 reaches max diff 0.013–0.21 and cosine 0.999989–0.9999999.
 
+### Prompt-state cache
+
+`Generator` (Python) remembers the prompt-end state across turns:
+
+- `EngineCPU::save_state` / `restore_state` (exposed as `n2_save_state` /
+  `n2_restore_state`) snapshot the **40 local fp16 KV rings** (~180 MiB), the
+  **48-pass recurrent state** (`k_state`/`v_state`/`o_state`/`m_state`,
+  ~3.7 MiB), and the position. Global KV slots below the snapshot position
+  are not copied: they stay in the shared global buffer and new suffix tokens
+  overwrite only positions at or above the snapshot position.
+- The graph versions copy from the mapped host-visible buffers after the
+  prompt fence has completed; restore writes the host-coherent buffers before
+  the next submission (the Vulkan host-write ordering rules provide the
+  device visibility). A device-lost error refuses save/restore.
+- `Generator` also keeps the final prompt logits (~0.8 MB). If the next
+  request has exactly the same prompt tokens, it restores the snapshot and
+  skips both prompt processing and the final head step. Otherwise, if the new
+  prompt starts with the saved prompt, it restores the snapshot and processes
+  only the suffix. If the live engine already holds a longer prefix (including
+  generated tokens), that cheaper `previous_turn` path is used first.
+- Stats report `cached_tokens`, `prefill_new_tokens`, and `cache_source`
+  (`cold`, `previous_turn`, or `prompt_state`).
+
 ---
 
 ## 5. Vulkan graph and fused stages
@@ -244,10 +267,13 @@ The Vulkan graph is built once in `VulkanBackend::graph_init`:
   gates, EoRA factors, codebooks, attention partials, and LM-head raw logits
   live in one mapped buffer (136 / 140 / 146 MiB measured at 32K / 65K / 131K).
 - **Command recording**: `step()` copies the CPU-computed embedding into
-  scratch, records all 48 passes and the LM head into one command buffer,
-  submits once, then waits on a fence. A short busy-poll keeps latency low on
-  unified memory; recent builds bound the spin with a 120 s fence timeout and
-  report device loss explicitly (see [`troubleshooting.md`](troubleshooting.md)).
+  scratch, records all 48 passes and (when logits are requested) the LM head
+  into one command buffer, submits once, then waits on a fence. Prompt tokens
+  that discard logits skip the whole LM head (~13% faster prompt-step GPU time
+  in `bench_graph`). A busy-poll keeps latency low on unified memory; builds
+  bound the spin with a 120 s fence timeout, latch device errors, avoid waits
+  after device loss, and report device loss explicitly (see
+  [`troubleshooting.md`](troubleshooting.md)).
   Barriers are emitted only at real data dependencies; independent dispatches
   are batched (`hold_barrier` + one barrier).
 - **Host work**: embedding decode/norm and final logit tier-3 reduction,
