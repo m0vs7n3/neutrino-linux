@@ -2,7 +2,7 @@
   "portability": [],
   "harness": "tests/test_harness.py",
   "version": "0.2.0",
-  "generated_at": "2026-12-25T07:00:59Z",
+  "generated_at": "2026-12-25T07:01:15Z",
   "root": ".",
   "python": "python",
   "flags": {
@@ -15,7 +15,7 @@
     "passed": 6,
     "failed": 0,
     "skipped": 3,
-    "duration_s": 1.8716,
+    "duration_s": 1.6355,
     "fast_mode": true
   },
   "suites": [
@@ -23,7 +23,7 @@
       "name": "unit_kernels",
       "status": "pass",
       "required": true,
-      "duration_s": 0.0035,
+      "duration_s": 0.002,
       "checks_passed": 2,
       "checks_failed": 0,
       "checks": [
@@ -44,14 +44,14 @@
       "name": "unit_frontend",
       "status": "pass",
       "required": true,
-      "duration_s": 0.2635,
+      "duration_s": 0.2712,
       "checks_passed": 2,
       "checks_failed": 0,
       "checks": [
         {
           "name": "tests/test_frontend.py exits 0",
           "status": "pass",
-          "detail": "rc=0 elapsed=0.26s\nfrontend tests passed\n"
+          "detail": "rc=0 elapsed=0.27s\nfrontend tests passed\n"
         },
         {
           "name": "tests/test_frontend.py output contains 'frontend tests passed'",
@@ -65,28 +65,28 @@
       "name": "unit_fuzz",
       "status": "pass",
       "required": true,
-      "duration_s": 0.0548,
+      "duration_s": 0.0182,
       "checks_passed": 2,
       "checks_failed": 0,
       "checks": [
         {
           "name": "tests/test_fuzz.py exits 0",
           "status": "pass",
-          "detail": "rc=0 elapsed=0.05s\n[fuzz] empty: clean error: file too small\n[fuzz] short_magic: clean error: file too small\n[fuzz] bad_magic: clean error: invalid magic (expected FV51MAC1)\n[fuzz] bad_header_len: clean error: header exceeds file size\n[fuzz] header_no_payload: clean error: tensor out of bounds: L00.sg.attn_in\n[fuzz] header_truncated: clean error: header exceeds file size\n[fuzz] entry_oob: clean error: tensor out of bounds: L00.sg.attn_in\n[fuzz] missing_entries_list: clean error: missing entries array in manifest\n[fuzz] missing_file: clean error: failed to open /tmp/neutrino-fuzz-kgzdwgae/does-"
+          "detail": "rc=0 elapsed=0.02s\n[fuzz] empty: clean error: file too small\n[fuzz] short_magic: clean error: file too small\n[fuzz] bad_magic: clean error: invalid magic (expected FV51MAC1)\n[fuzz] bad_header_len: clean error: header exceeds file size\n[fuzz] header_no_payload: clean error: tensor out of bounds: L00.sg.attn_in\n[fuzz] header_truncated: clean error: header exceeds file size\n[fuzz] entry_oob: clean error: tensor out of bounds: L00.sg.attn_in\n[fuzz] missing_entries_list: clean error: missing entries array in manifest\n[fuzz] missing_file: clean error: failed to open /tmp/neutrino-fuzz-ryqh1h84/does-"
         },
         {
           "name": "tests/test_fuzz.py output contains 'FUZZ TESTS PASSED'",
           "status": "pass",
-          "detail": "an error: file too small\n[fuzz] short_magic: clean error: file too small\n[fuzz] bad_magic: clean error: invalid magic (expected FV51MAC1)\n[fuzz] bad_header_len: clean error: header exceeds file size\n[fuzz] header_no_payload: clean error: tensor out of bounds: L00.sg.attn_in\n[fuzz] header_truncated: clean error: header exceeds file size\n[fuzz] entry_oob: clean error: tensor out of bounds: L00.sg.attn_in\n[fuzz] missing_entries_list: clean error: missing entries array in manifest\n[fuzz] missing_file: clean error: failed to open /tmp/neutrino-fuzz-kgzdwgae/does-not-exist.weights\nFUZZ TESTS PASSED\n"
+          "detail": "an error: file too small\n[fuzz] short_magic: clean error: file too small\n[fuzz] bad_magic: clean error: invalid magic (expected FV51MAC1)\n[fuzz] bad_header_len: clean error: header exceeds file size\n[fuzz] header_no_payload: clean error: tensor out of bounds: L00.sg.attn_in\n[fuzz] header_truncated: clean error: header exceeds file size\n[fuzz] entry_oob: clean error: tensor out of bounds: L00.sg.attn_in\n[fuzz] missing_entries_list: clean error: missing entries array in manifest\n[fuzz] missing_file: clean error: failed to open /tmp/neutrino-fuzz-ryqh1h84/does-not-exist.weights\nFUZZ TESTS PASSED\n"
         }
       ],
-      "output": "[fuzz] empty: clean error: file too small\n[fuzz] short_magic: clean error: file too small\n[fuzz] bad_magic: clean error: invalid magic (expected FV51MAC1)\n[fuzz] bad_header_len: clean error: header exceeds file size\n[fuzz] header_no_payload: clean error: tensor out of bounds: L00.sg.attn_in\n[fuzz] header_truncated: clean error: header exceeds file size\n[fuzz] entry_oob: clean error: tensor out of bounds: L00.sg.attn_in\n[fuzz] missing_entries_list: clean error: missing entries array in manifest\n[fuzz] missing_file: clean error: failed to open /tmp/neutrino-fuzz-kgzdwgae/does-not-exist.weights\nFUZZ TESTS PASSED\n"
+      "output": "[fuzz] empty: clean error: file too small\n[fuzz] short_magic: clean error: file too small\n[fuzz] bad_magic: clean error: invalid magic (expected FV51MAC1)\n[fuzz] bad_header_len: clean error: header exceeds file size\n[fuzz] header_no_payload: clean error: tensor out of bounds: L00.sg.attn_in\n[fuzz] header_truncated: clean error: header exceeds file size\n[fuzz] entry_oob: clean error: tensor out of bounds: L00.sg.attn_in\n[fuzz] missing_entries_list: clean error: missing entries array in manifest\n[fuzz] missing_file: clean error: failed to open /tmp/neutrino-fuzz-ryqh1h84/does-not-exist.weights\nFUZZ TESTS PASSED\n"
     },
     {
       "name": "adversarial_python",
       "status": "pass",
       "required": true,
-      "duration_s": 0.7369,
+      "duration_s": 0.6259,
       "checks_passed": 273,
       "checks_failed": 0,
       "checks": [
@@ -1453,7 +1453,7 @@
         {
           "name": "CLI missing config exits 2",
           "status": "pass",
-          "detail": "rc=2 out='neutrino: error: config file not found: /tmp/neutrino-harness-cli-5g79b4ix/nope.toml\\n'"
+          "detail": "rc=2 out='neutrino: error: config file not found: /tmp/neutrino-harness-cli-o0o88obj/nope.toml\\n'"
         }
       ]
     },
@@ -1461,7 +1461,7 @@
       "name": "http_fake_server",
       "status": "pass",
       "required": true,
-      "duration_s": 0.8061,
+      "duration_s": 0.7139,
       "checks_passed": 114,
       "checks_failed": 0,
       "checks": [
@@ -1523,7 +1523,7 @@
         {
           "name": "OPTIONS CORS 204",
           "status": "pass",
-          "detail": "{'server': 'neutrino-linux/0.2.0 ', 'date': 'Fri, 25 Dec 2026 07:00:59 GMT', 'access-control-allow-origin': '*', 'access-control-allow-headers': 'Authorization, Content-Type, X-API-Key, X-Request-ID', 'access-control-allow-methods': 'GET, POST, OPTIONS', 'content-length': '0'}"
+          "detail": "{'server': 'neutrino-linux/0.2.0 ', 'date': 'Fri, 25 Dec 2026 07:01:14 GMT', 'access-control-allow-origin': '*', 'access-control-allow-headers': 'Authorization, Content-Type, X-API-Key, X-Request-ID', 'access-control-allow-methods': 'GET, POST, OPTIONS', 'content-length': '0'}"
         },
         {
           "name": "invalid JSON (malformed) 400",
@@ -1658,12 +1658,12 @@
         {
           "name": "chat nonstream 200",
           "status": "pass",
-          "detail": "b'{\"id\":\"chatcmpl-4dc736ed7c224c76b79ac268\",\"object\":\"chat.completion\",\"created\":1798182059,\"model\":\"neutrino-2\",\"system_fingerprint\":null,\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"Hello\",\"reasoning_content\":\"plan\"},\"logprobs\":null,\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":35,\"completion_tokens\":5,\"total_tokens\":40,\"prompt_tokens_details\":{\"cached_tokens\":0},\"completion_tokens_details\":{}},\"fermion_stats\":{\"prompt_tokens\":35,\"prefill_new_tokens\":35,\"completion_tokens\":5,\"prefill_s\":3.739399926416809e-05,\"decode_s\":0.0005870980003237491,\"prefill_tok_s\":935979.052487"
+          "detail": "b'{\"id\":\"chatcmpl-31f62827e8db4c66bc394016\",\"object\":\"chat.completion\",\"created\":1798182074,\"model\":\"neutrino-2\",\"system_fingerprint\":null,\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"Hello\",\"reasoning_content\":\"plan\"},\"logprobs\":null,\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":35,\"completion_tokens\":5,\"total_tokens\":40,\"prompt_tokens_details\":{\"cached_tokens\":0},\"completion_tokens_details\":{}},\"fermion_stats\":{\"prompt_tokens\":35,\"prefill_new_tokens\":35,\"completion_tokens\":5,\"prefill_s\":1.3641999430547003e-05,\"decode_s\":0.00019236099979025312,\"prefill_tok_s\":2565606.323"
         },
         {
           "name": "chat nonstream object/fields",
           "status": "pass",
-          "detail": "{'id': 'chatcmpl-4dc736ed7c224c76b79ac268', 'object': 'chat.completion', 'created': 1798182059, 'model': 'neutrino-2', 'system_fingerprint': None, 'choices': [{'index': 0, 'message': {'role': 'assistant', 'content': 'Hello', 'reasoning_content': 'plan'}, 'logprobs': None, 'finish_reason': 'stop'}], 'usage': {'prompt_tokens': 35, 'completion_tokens': 5, 'total_tokens': 40, 'prompt_tokens_details': {'cached_tokens': 0}, 'completion_tokens_details': {}}, 'fermion_stats': {'prompt_tokens': 35, 'prefill_new_tokens': 35, 'completion_tokens': 5, 'prefill_s': 3.739399926416809e-05, 'decode_s': 0.00058"
+          "detail": "{'id': 'chatcmpl-31f62827e8db4c66bc394016', 'object': 'chat.completion', 'created': 1798182074, 'model': 'neutrino-2', 'system_fingerprint': None, 'choices': [{'index': 0, 'message': {'role': 'assistant', 'content': 'Hello', 'reasoning_content': 'plan'}, 'logprobs': None, 'finish_reason': 'stop'}], 'usage': {'prompt_tokens': 35, 'completion_tokens': 5, 'total_tokens': 40, 'prompt_tokens_details': {'cached_tokens': 0}, 'completion_tokens_details': {}}, 'fermion_stats': {'prompt_tokens': 35, 'prefill_new_tokens': 35, 'completion_tokens': 5, 'prefill_s': 1.3641999430547003e-05, 'decode_s': 0.0001"
         },
         {
           "name": "chat nonstream content",
@@ -1688,12 +1688,12 @@
         {
           "name": "chat SSE 200 + content-type",
           "status": "pass",
-          "detail": "{'server': 'neutrino-linux/0.2.0 ', 'date': 'Fri, 25 Dec 2026 07:00:59 GMT', 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache', 'connection': 'close', 'x-accel-buffering': 'no', 'x-request-id': '8b264db09edc43d7', 'access-control-allow-origin': '*'}"
+          "detail": "{'server': 'neutrino-linux/0.2.0 ', 'date': 'Fri, 25 Dec 2026 07:01:14 GMT', 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache', 'connection': 'close', 'x-accel-buffering': 'no', 'x-request-id': '9611723dba9b4edd', 'access-control-allow-origin': '*'}"
         },
         {
           "name": "chat SSE every line data:",
           "status": "pass",
-          "detail": "b'data: {\"id\":\"chatcmpl-80dc10ebb7564786b91eb3dd\",\"object\":\"chat.completion.chunk\",\"created\":1798182059,\"model\":\"neutrino-2\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"\"},\"finish_reason\":null}]}\\n\\ndata: {\"id\":\"chatcmpl-80dc10ebb7564786b91eb3dd\",\"object\":\"chat.completion.chunk\",\"create'"
+          "detail": "b'data: {\"id\":\"chatcmpl-cf9b42655b3d47ff80928a7c\",\"object\":\"chat.completion.chunk\",\"created\":1798182074,\"model\":\"neutrino-2\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"\"},\"finish_reason\":null}]}\\n\\ndata: {\"id\":\"chatcmpl-cf9b42655b3d47ff80928a7c\",\"object\":\"chat.completion.chunk\",\"create'"
         },
         {
           "name": "chat SSE terminates with [DONE]",
@@ -1703,7 +1703,7 @@
         {
           "name": "chat SSE chunks object",
           "status": "pass",
-          "detail": "[{'id': 'chatcmpl-80dc10ebb7564786b91eb3dd', 'object': 'chat.completion.chunk', 'created': 1798182059, 'model': 'neutrino-2', 'choices': [{'index': 0, 'delta': {'role': 'assistant', 'content': ''}, 'finish_reason': None}]}, {'id': 'chatcmpl-80dc10ebb7564786b91eb3dd', 'object': 'chat.completion.chunk', 'created': 1798182059, 'model': 'neutrino-2', 'choices': [{'index': 0, 'delta': {'reasoning_content': 'plan'}, 'finish_reason': None}]}]"
+          "detail": "[{'id': 'chatcmpl-cf9b42655b3d47ff80928a7c', 'object': 'chat.completion.chunk', 'created': 1798182074, 'model': 'neutrino-2', 'choices': [{'index': 0, 'delta': {'role': 'assistant', 'content': ''}, 'finish_reason': None}]}, {'id': 'chatcmpl-cf9b42655b3d47ff80928a7c', 'object': 'chat.completion.chunk', 'created': 1798182074, 'model': 'neutrino-2', 'choices': [{'index': 0, 'delta': {'reasoning_content': 'plan'}, 'finish_reason': None}]}]"
         },
         {
           "name": "chat SSE first delta role",
@@ -1733,7 +1733,7 @@
         {
           "name": "chat SSE single usage chunk after finish",
           "status": "pass",
-          "detail": "[{'id': 'chatcmpl-80dc10ebb7564786b91eb3dd', 'object': 'chat.completion.chunk', 'created': 1798182059, 'model': 'neutrino-2', 'choices': [], 'usage': {'prompt_tokens': 35, 'completion_tokens': 6, 'total_tokens': 41, 'prompt_tokens_details': {'cached_tokens': 0}, 'completion_tokens_details': {}}}]"
+          "detail": "[{'id': 'chatcmpl-cf9b42655b3d47ff80928a7c', 'object': 'chat.completion.chunk', 'created': 1798182074, 'model': 'neutrino-2', 'choices': [], 'usage': {'prompt_tokens': 35, 'completion_tokens': 6, 'total_tokens': 41, 'prompt_tokens_details': {'cached_tokens': 0}, 'completion_tokens_details': {}}}]"
         },
         {
           "name": "chat SSE usage totals",
@@ -1743,7 +1743,7 @@
         {
           "name": "chat SSE finish chunk carries usage",
           "status": "pass",
-          "detail": "{'id': 'chatcmpl-80dc10ebb7564786b91eb3dd', 'object': 'chat.completion.chunk', 'created': 1798182059, 'model': 'neutrino-2', 'choices': [{'index': 0, 'delta': {}, 'finish_reason': 'stop', 'usage': {'prompt_tokens': 35, 'completion_tokens': 6, 'total_tokens': 41, 'prompt_tokens_details': {'cached_tokens': 0}, 'completion_tokens_details': {}}}]}"
+          "detail": "{'id': 'chatcmpl-cf9b42655b3d47ff80928a7c', 'object': 'chat.completion.chunk', 'created': 1798182074, 'model': 'neutrino-2', 'choices': [{'index': 0, 'delta': {}, 'finish_reason': 'stop', 'usage': {'prompt_tokens': 35, 'completion_tokens': 6, 'total_tokens': 41, 'prompt_tokens_details': {'cached_tokens': 0}, 'completion_tokens_details': {}}}]}"
         },
         {
           "name": "chat SSE without include_usage has no empty choices chunk",
@@ -1753,17 +1753,17 @@
         {
           "name": "chat max_tokens length finish",
           "status": "pass",
-          "detail": "{'id': 'chatcmpl-0884022e2a1646159a045217', 'object': 'chat.completion', 'created': 1798182059, 'model': 'neutrino-2', 'system_fingerprint': None, 'choices': [{'index': 0, 'message': {'role': 'assistant', 'content': 'one two three'}, 'logprobs': None, 'finish_reason': 'length'}], 'usage': {'prompt_tokens': 35, 'completion_tokens': 3, 'total_tokens': 38, 'prompt_tokens_details': {'cached_tokens': 0}, 'completion_tokens_details': {}}, 'fermion_stats': {'prompt_tokens': 35, 'prefill_new_tokens': 35, 'completion_tokens': 3, 'prefill_s': 2.2917000023880973e-05, 'decode_s': 0.00021491899951797677, '"
+          "detail": "{'id': 'chatcmpl-3207189017bb47e9bdb4090c', 'object': 'chat.completion', 'created': 1798182074, 'model': 'neutrino-2', 'system_fingerprint': None, 'choices': [{'index': 0, 'message': {'role': 'assistant', 'content': 'one two three'}, 'logprobs': None, 'finish_reason': 'length'}], 'usage': {'prompt_tokens': 35, 'completion_tokens': 3, 'total_tokens': 38, 'prompt_tokens_details': {'cached_tokens': 0}, 'completion_tokens_details': {}}, 'fermion_stats': {'prompt_tokens': 35, 'prefill_new_tokens': 35, 'completion_tokens': 3, 'prefill_s': 8.435000381723512e-06, 'decode_s': 7.65369995860965e-05, 'pre"
         },
         {
           "name": "completions nonstream 200",
           "status": "pass",
-          "detail": "b'{\"id\":\"cmpl-6aa5cf9f631e4d07ab686021\",\"object\":\"text_completion\",\"created\":1798182059,\"model\":\"neutrino-2\",\"choices\":[{\"index\":0,\"text\":\"Hello \",\"logprobs\":null,\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":2,\"total_tokens\":3,\"prompt_tokens_details\":{\"cached_tokens\":0},\"completion_tokens_details\":{}}}'"
+          "detail": "b'{\"id\":\"cmpl-9e7d6c02dfe840649ebf5410\",\"object\":\"text_completion\",\"created\":1798182074,\"model\":\"neutrino-2\",\"choices\":[{\"index\":0,\"text\":\"Hello \",\"logprobs\":null,\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":2,\"total_tokens\":3,\"prompt_tokens_details\":{\"cached_tokens\":0},\"completion_tokens_details\":{}}}'"
         },
         {
           "name": "completions nonstream shape",
           "status": "pass",
-          "detail": "{'id': 'cmpl-6aa5cf9f631e4d07ab686021', 'object': 'text_completion', 'created': 1798182059, 'model': 'neutrino-2', 'choices': [{'index': 0, 'text': 'Hello ', 'logprobs': None, 'finish_reason': 'stop'}], 'usage': {'prompt_tokens': 1, 'completion_tokens': 2, 'total_tokens': 3, 'prompt_tokens_details': {'cached_tokens': 0}, 'completion_tokens_details': {}}}"
+          "detail": "{'id': 'cmpl-9e7d6c02dfe840649ebf5410', 'object': 'text_completion', 'created': 1798182074, 'model': 'neutrino-2', 'choices': [{'index': 0, 'text': 'Hello ', 'logprobs': None, 'finish_reason': 'stop'}], 'usage': {'prompt_tokens': 1, 'completion_tokens': 2, 'total_tokens': 3, 'prompt_tokens_details': {'cached_tokens': 0}, 'completion_tokens_details': {}}}"
         },
         {
           "name": "completions SSE 200",
@@ -1773,7 +1773,7 @@
         {
           "name": "completions SSE lines valid",
           "status": "pass",
-          "detail": "b'data: {\"id\":\"cmpl-8cfaf1a7a4e74dd5959430ff\",\"object\":\"text_completion\",\"created\":1798182059,\"model\":\"neutrino-2\",\"choices\":[{\"index\":0,\"text\":\"Hello \",\"logprobs\":null,\"finish_reason\":null}]}\\n\\ndata: {\"id\":\"cmpl-8cfaf1a7a4e74dd5959430ff\",\"object\":\"text_completion\",\"created\":1798182059,\"model\":\"neutrin'"
+          "detail": "b'data: {\"id\":\"cmpl-baa83d7c04424423a58c7c5c\",\"object\":\"text_completion\",\"created\":1798182074,\"model\":\"neutrino-2\",\"choices\":[{\"index\":0,\"text\":\"Hello \",\"logprobs\":null,\"finish_reason\":null}]}\\n\\ndata: {\"id\":\"cmpl-baa83d7c04424423a58c7c5c\",\"object\":\"text_completion\",\"created\":1798182074,\"model\":\"neutrin'"
         },
         {
           "name": "completions SSE [DONE]",
@@ -1803,12 +1803,12 @@
         {
           "name": "responses nonstream 200",
           "status": "pass",
-          "detail": "b'{\"id\":\"resp_0dd8b536e10744089f0076c0\",\"object\":\"response\",\"created_at\":1798182059,\"status\":\"completed\",\"error\":null,\"incomplete_details\":null,\"instructions\":\"Be kind.\",\"model\":\"neutrino-2\",\"output\":[{\"id\":\"msg_51892981f1f44ba39d66eafb\",\"type\":\"message\",\"status\":\"completed\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"Hello\",\"annotations\":[]}]}],\"output_text\":\"Hello\",\"usage\":{\"input_tokens\":39,\"output_tokens\":2,\"total_tokens\":41,\"input_tokens_details\":{\"cached_tokens\":0},\"output_tokens_details\":{}},\"fermion_stats\":{\"prompt_tokens\":39,\"prefill_new_tokens\":39,\"completion_tokens\":"
+          "detail": "b'{\"id\":\"resp_5075adbe729944c6a9167ad0\",\"object\":\"response\",\"created_at\":1798182074,\"status\":\"completed\",\"error\":null,\"incomplete_details\":null,\"instructions\":\"Be kind.\",\"model\":\"neutrino-2\",\"output\":[{\"id\":\"msg_3d27abed416e4ad38057c827\",\"type\":\"message\",\"status\":\"completed\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"Hello\",\"annotations\":[]}]}],\"output_text\":\"Hello\",\"usage\":{\"input_tokens\":39,\"output_tokens\":2,\"total_tokens\":41,\"input_tokens_details\":{\"cached_tokens\":0},\"output_tokens_details\":{}},\"fermion_stats\":{\"prompt_tokens\":39,\"prefill_new_tokens\":39,\"completion_tokens\":"
         },
         {
           "name": "responses nonstream shape",
           "status": "pass",
-          "detail": "{'id': 'resp_0dd8b536e10744089f0076c0', 'object': 'response', 'created_at': 1798182059, 'status': 'completed', 'error': None, 'incomplete_details': None, 'instructions': 'Be kind.', 'model': 'neutrino-2', 'output': [{'id': 'msg_51892981f1f44ba39d66eafb', 'type': 'message', 'status': 'completed', 'role': 'assistant', 'content': [{'type': 'output_text', 'text': 'Hello', 'annotations': []}]}], 'output_text': 'Hello', 'usage': {'input_tokens': 39, 'output_tokens': 2, 'total_tokens': 41, 'input_tokens_details': {'cached_tokens': 0}, 'output_tokens_details': {}}, 'fermion_stats': {'prompt_tokens': 3"
+          "detail": "{'id': 'resp_5075adbe729944c6a9167ad0', 'object': 'response', 'created_at': 1798182074, 'status': 'completed', 'error': None, 'incomplete_details': None, 'instructions': 'Be kind.', 'model': 'neutrino-2', 'output': [{'id': 'msg_3d27abed416e4ad38057c827', 'type': 'message', 'status': 'completed', 'role': 'assistant', 'content': [{'type': 'output_text', 'text': 'Hello', 'annotations': []}]}], 'output_text': 'Hello', 'usage': {'input_tokens': 39, 'output_tokens': 2, 'total_tokens': 41, 'input_tokens_details': {'cached_tokens': 0}, 'output_tokens_details': {}}, 'fermion_stats': {'prompt_tokens': 3"
         },
         {
           "name": "chat tool SSE finish tool_calls",
@@ -1818,22 +1818,22 @@
         {
           "name": "chat tool SSE delta shape",
           "status": "pass",
-          "detail": "[{'index': 0, 'id': 'call_9a3bb1e6b8494ac4962ce872', 'type': 'function', 'function': {'name': 'get_weather', 'arguments': '{\"city\":\"Paris\"}'}}]"
+          "detail": "[{'index': 0, 'id': 'call_f4d7141da98144548e591684', 'type': 'function', 'function': {'name': 'get_weather', 'arguments': '{\"city\":\"Paris\"}'}}]"
         },
         {
           "name": "responses tool call 200",
           "status": "pass",
-          "detail": "b'{\"id\":\"resp_6e53c10cfcce4d159cfa14ba\",\"object\":\"response\",\"created_at\":1798182059,\"status\":\"completed\",\"error\":null,\"incomplete_details\":null,\"instructions\":null,\"model\":\"neutrino-2\",\"output\":[{\"id\":\"fc_db1abe2228f142d19eddd31b\",\"type\":\"function_call\",\"status\":\"completed\",\"arguments\":\"{\\\\\"city\\\\\":\\\\\"Paris\\\\\"}\",\"call_id\":\"call_8a0f6b4730d94c9a845a6809\",\"name\":\"get_weather\"}],\"output_text\":\"\",\"usage\":{\"input_tokens\":82,\"output_tokens\":27,\"total_tokens\":109,\"input_tokens_details\":{\"cached_tokens\":0},\"output_tokens_details\":{}},\"fermion_stats\":{\"prompt_tokens\":82,\"prefill_new_tokens\":82,\"complet"
+          "detail": "b'{\"id\":\"resp_f9c5666e48244190bceeb81b\",\"object\":\"response\",\"created_at\":1798182074,\"status\":\"completed\",\"error\":null,\"incomplete_details\":null,\"instructions\":null,\"model\":\"neutrino-2\",\"output\":[{\"id\":\"fc_4f60a659235947749e212643\",\"type\":\"function_call\",\"status\":\"completed\",\"arguments\":\"{\\\\\"city\\\\\":\\\\\"Paris\\\\\"}\",\"call_id\":\"call_a905c7654b4649d8a9079079\",\"name\":\"get_weather\"}],\"output_text\":\"\",\"usage\":{\"input_tokens\":82,\"output_tokens\":27,\"total_tokens\":109,\"input_tokens_details\":{\"cached_tokens\":0},\"output_tokens_details\":{}},\"fermion_stats\":{\"prompt_tokens\":82,\"prefill_new_tokens\":82,\"complet"
         },
         {
           "name": "responses tool output shape",
           "status": "pass",
-          "detail": "{'id': 'resp_6e53c10cfcce4d159cfa14ba', 'object': 'response', 'created_at': 1798182059, 'status': 'completed', 'error': None, 'incomplete_details': None, 'instructions': None, 'model': 'neutrino-2', 'output': [{'id': 'fc_db1abe2228f142d19eddd31b', 'type': 'function_call', 'status': 'completed', 'arguments': '{\"city\":\"Paris\"}', 'call_id': 'call_8a0f6b4730d94c9a845a6809', 'name': 'get_weather'}], 'output_text': '', 'usage': {'input_tokens': 82, 'output_tokens': 27, 'total_tokens': 109, 'input_tokens_details': {'cached_tokens': 0}, 'output_tokens_details': {}}, 'fermion_stats': {'prompt_tokens': "
+          "detail": "{'id': 'resp_f9c5666e48244190bceeb81b', 'object': 'response', 'created_at': 1798182074, 'status': 'completed', 'error': None, 'incomplete_details': None, 'instructions': None, 'model': 'neutrino-2', 'output': [{'id': 'fc_4f60a659235947749e212643', 'type': 'function_call', 'status': 'completed', 'arguments': '{\"city\":\"Paris\"}', 'call_id': 'call_a905c7654b4649d8a9079079', 'name': 'get_weather'}], 'output_text': '', 'usage': {'input_tokens': 82, 'output_tokens': 27, 'total_tokens': 109, 'input_tokens_details': {'cached_tokens': 0}, 'output_tokens_details': {}}, 'fermion_stats': {'prompt_tokens': "
         },
         {
           "name": "metrics 200 prometheus text",
           "status": "pass",
-          "detail": "{'server': 'neutrino-linux/0.2.0 ', 'date': 'Fri, 25 Dec 2026 07:00:59 GMT', 'content-type': 'text/plain; version=0.0.4; charset=utf-8', 'content-length': '2628', 'x-request-id': 'f29287b84e254776', 'access-control-allow-origin': '*'}"
+          "detail": "{'server': 'neutrino-linux/0.2.0 ', 'date': 'Fri, 25 Dec 2026 07:01:14 GMT', 'content-type': 'text/plain; version=0.0.4; charset=utf-8', 'content-length': '2628', 'x-request-id': '26fadab7b14e40ca', 'access-control-allow-origin': '*'}"
         },
         {
           "name": "metrics tokens advanced",
@@ -1903,7 +1903,7 @@
         {
           "name": "disconnect test received initial SSE bytes",
           "status": "pass",
-          "detail": "b'HTTP/1.1 200 OK\\r\\nServer: neutrino-linux/0.2.0 \\r\\nDate: Fri, 25 Dec 2026 07:00:59 GMT\\r\\nContent-Type: text/event-stream; charset=utf-8\\r\\nCache-Control: no-cache\\r\\nConnection: close\\r\\nX-Accel-Buffering: no\\r\\n'"
+          "detail": "b'HTTP/1.1 200 OK\\r\\nServer: neutrino-linux/0.2.0 \\r\\nDate: Fri, 25 Dec 2026 07:01:15 GMT\\r\\nContent-Type: text/event-stream; charset=utf-8\\r\\nCache-Control: no-cache\\r\\nConnection: close\\r\\nX-Accel-Buffering: no\\r\\n'"
         },
         {
           "name": "client disconnect cancels generation",
@@ -1938,7 +1938,7 @@
         {
           "name": "first request completes after queue wait",
           "status": "pass",
-          "detail": "{'id': 'chatcmpl-df4bfa5d15874135870fe4b1', 'object': 'chat.completion', 'created': 1798182059, 'model': 'neutrino-2', 'system_fingerprint': None, 'choices': [{'index': 0, 'message': {'role': 'assistant', 'content': 'Hi'}, 'logprobs': None, 'finish_reason': 'stop'}], 'usage': {'prompt_tokens': 35, 'completion_tokens': 2, 'total_tokens': 37, 'prompt_tokens_details': {'cached_tokens': 0}, 'completion_tokens_details': {}}, 'fermion_stats': {'prompt_tokens': 35, 'prefill_new_tokens': 35, 'completion_tokens': 2, 'prefill_s': 0.2011981140003627, 'decode_s': 0.0003246590003982419, 'prefill_tok_s': 17"
+          "detail": "{'id': 'chatcmpl-bccb9469c63444fb969b1804', 'object': 'chat.completion', 'created': 1798182075, 'model': 'neutrino-2', 'system_fingerprint': None, 'choices': [{'index': 0, 'message': {'role': 'assistant', 'content': 'Hi'}, 'logprobs': None, 'finish_reason': 'stop'}], 'usage': {'prompt_tokens': 35, 'completion_tokens': 2, 'total_tokens': 37, 'prompt_tokens_details': {'cached_tokens': 0}, 'completion_tokens_details': {}}, 'fermion_stats': {'prompt_tokens': 35, 'prefill_new_tokens': 35, 'completion_tokens': 2, 'prefill_s': 0.20088998800019908, 'decode_s': 0.00024966500041045947, 'prefill_tok_s': "
         },
         {
           "name": "queue server active generations returns to 0",
@@ -1953,7 +1953,7 @@
         {
           "name": "auth: custom CORS origin",
           "status": "pass",
-          "detail": "{'server': 'neutrino-linux/0.2.0 ', 'date': 'Fri, 25 Dec 2026 07:00:59 GMT', 'content-type': 'application/json; charset=utf-8', 'content-length': '181', 'x-request-id': '6ab64bf132684ed5', 'access-control-allow-origin': 'https://example.test', 'vary': 'Origin'}"
+          "detail": "{'server': 'neutrino-linux/0.2.0 ', 'date': 'Fri, 25 Dec 2026 07:01:15 GMT', 'content-type': 'application/json; charset=utf-8', 'content-length': '181', 'x-request-id': 'db0184c8cf5e4983', 'access-control-allow-origin': 'https://example.test', 'vary': 'Origin'}"
         },
         {
           "name": "auth: metrics unauthenticated",
@@ -1993,7 +1993,7 @@
         {
           "name": "auth: OPTIONS unauthenticated custom origin",
           "status": "pass",
-          "detail": "{'server': 'neutrino-linux/0.2.0 ', 'date': 'Fri, 25 Dec 2026 07:00:59 GMT', 'access-control-allow-origin': 'https://example.test', 'vary': 'Origin', 'access-control-allow-headers': 'Authorization, Content-Type, X-API-Key, X-Request-ID', 'access-control-allow-methods': 'GET, POST, OPTIONS', 'content-length': '0'}"
+          "detail": "{'server': 'neutrino-linux/0.2.0 ', 'date': 'Fri, 25 Dec 2026 07:01:15 GMT', 'access-control-allow-origin': 'https://example.test', 'vary': 'Origin', 'access-control-allow-headers': 'Authorization, Content-Type, X-API-Key, X-Request-ID', 'access-control-allow-methods': 'GET, POST, OPTIONS', 'content-length': '0'}"
         },
         {
           "name": "auth: checked before body parsing",
@@ -2018,7 +2018,7 @@
         {
           "name": "valid chunked request accepted",
           "status": "pass",
-          "detail": "status=200 body=b'{\"id\":\"chatcmpl-23da1f65a4394601bb48e093\",\"object\":\"chat.completion\",\"created\":1798182059,\"model\":\"neutrino-2\",\"system_fingerprint\":null,\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"'"
+          "detail": "status=200 body=b'{\"id\":\"chatcmpl-702f078e81d1431a9f95e314\",\"object\":\"chat.completion\",\"created\":1798182075,\"model\":\"neutrino-2\",\"system_fingerprint\":null,\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"'"
         },
         {
           "name": "malformed chunked request 400 invalid_body",
@@ -2033,7 +2033,7 @@
         {
           "name": "max_new_ceiling clamps max_tokens",
           "status": "pass",
-          "detail": "{'id': 'chatcmpl-5c1330e02eb3428b9062eecf', 'object': 'chat.completion', 'created': 1798182059, 'model': 'neutrino-2', 'system_fingerprint': None, 'choices': [{'index': 0, 'message': {'role': 'assistant', 'content': 'one two three four five six seven eight'}, 'logprobs': None, 'finish_reason': 'length'}], 'usage': {'prompt_tokens': 35, 'completion_tokens': 8, 'total_tokens': 43, 'prompt_tokens_details': {'cached_tokens': 0}, 'completion_tokens_details': {}}, 'fermion_stats': {'prompt_tokens': 35, 'prefill_new_tokens': 35, 'completion_tokens': 8, 'prefill_s': 4.911900032311678e-05, 'decode_s': "
+          "detail": "{'id': 'chatcmpl-7849fedd60c447049114d071', 'object': 'chat.completion', 'created': 1798182075, 'model': 'neutrino-2', 'system_fingerprint': None, 'choices': [{'index': 0, 'message': {'role': 'assistant', 'content': 'one two three four five six seven eight'}, 'logprobs': None, 'finish_reason': 'length'}], 'usage': {'prompt_tokens': 35, 'completion_tokens': 8, 'total_tokens': 43, 'prompt_tokens_details': {'cached_tokens': 0}, 'completion_tokens_details': {}}, 'fermion_stats': {'prompt_tokens': 35, 'prefill_new_tokens': 35, 'completion_tokens': 8, 'prefill_s': 1.7392999325238634e-05, 'decode_s':"
         }
       ]
     },
@@ -2041,7 +2041,7 @@
       "name": "portability",
       "status": "pass",
       "required": true,
-      "duration_s": 0.0068,
+      "duration_s": 0.0044,
       "checks_passed": 8,
       "checks_failed": 0,
       "checks": [
