@@ -1153,7 +1153,7 @@ def section_http_hardening(t: T) -> None:
 
         active_thread = threading.Thread(target=active_client, daemon=True)
         active_thread.start()
-        deadline = time.time() + 3.0
+        deadline = time.time() + 8.0
         while time.time() < deadline:
             with srv.active_lock:
                 if srv.active_generations >= 1:
@@ -1773,6 +1773,27 @@ def section_loader(t: T) -> None:
                 lambda o: o["config"]["text_config"].update(local_layer_ids=[0, 1, 2]))
         variant("head_meta_wrong.weights", lambda o: o.update(head_meta={"n4": 123}))
         variant("embed_meta_wrong.weights", lambda o: o.update(embed_meta={"tail_r": 8}))
+        variant("duplicate_name.weights", lambda o: o["entries"].append(dict(o["entries"][0])))
+        variant("offset_in_header.weights", lambda o: next(
+            e for e in o["entries"] if e["name"] == "head.inv_perm").update(offset=16))
+        variant("wrong_dtype.weights", lambda o: next(
+            e for e in o["entries"] if e["name"] == "embed.tier_of_tok").update(dtype="<f4", shape=[200058]))
+        variant("shape_mismatch.weights", lambda o: next(
+            e for e in o["entries"] if e["name"] == "head.inv_perm").update(shape=[1]))
+        variant("missing_shape.weights", lambda o: next(
+            e for e in o["entries"] if e["name"] == "head.inv_perm").pop("shape"))
+        # valid JSON root followed by junk inside hdr_len
+        p = d / "trailing_json_junk.weights"
+        fake_weights.write(str(p))
+        with open(p, "r+b") as f:
+            f.read(8)
+            hlen = struct.unpack("<Q", f.read(8))[0]
+            hdr = f.read(hlen)
+            obj = json.loads(hdr.decode())
+            new = json.dumps(obj, separators=(",", ":")).encode() + b" JUNK"
+            f.seek(16)
+            f.write(new + b" " * (hlen - len(new)))
+        extras[p.name] = p
         variant("bad_magic.weights", lambda o: None)
         # overwrite bad_magic with wrong magic bytes
         (d / "bad_magic.weights").write_bytes(b"NOTMAGIC" + b"\0" * 64)

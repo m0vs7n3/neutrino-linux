@@ -43,14 +43,17 @@ def main():
         return 2
     py = ROOT / ".venv/bin/python"
     py_exe = str(py) if py.exists() else sys.executable
+    repo_tool = ROOT / "tools/neutrino.py"
     exe = Path.home() / ".local/bin/neutrino"
-    if exe.exists():
-        cmd = [str(exe), "chat", "--backend", args.backend, "--ctx", str(args.ctx),
-               "--threads", str(args.threads), "--max-tokens", "24",
+    # Prefer the checkout so the test measures the code just built; fall back to
+    # the installed launcher when this script is run outside a source tree.
+    if repo_tool.exists():
+        cmd = [py_exe, str(repo_tool), "chat", "--backend", args.backend,
+               "--ctx", str(args.ctx), "--threads", str(args.threads), "--max-tokens", "24",
                "--temperature", "0", "--no-thinking", prompt]
     else:
-        cmd = [py_exe, str(ROOT / "tools/neutrino.py"), "chat", "--backend", args.backend,
-               "--ctx", str(args.ctx), "--threads", str(args.threads), "--max-tokens", "24",
+        cmd = [str(exe), "chat", "--backend", args.backend, "--ctx", str(args.ctx),
+               "--threads", str(args.threads), "--max-tokens", "24",
                "--temperature", "0", "--no-thinking", prompt]
     import time
     t0 = time.perf_counter()

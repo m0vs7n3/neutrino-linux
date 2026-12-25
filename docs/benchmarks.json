@@ -200,5 +200,5 @@
     "spec_decode_equal_greedy_and_target_sampling": "NOT MET: speculative decoding with the real Neutrino-2-Draft checkpoint is not implemented",
     "exact_k4v2_k3v2_bitstream": "NOT MET: simplified per-token K4/V2 format; no separate k3v2 mode (N2_KV_MODE=fp16 exists for comparison)"
   },
-  "robustness_notes": "Final build also fixes shared-memory reduction races in g_attn_chunk/g_attn_prep, validates pos<max_seq, zeros KV on init/reset, checks Vulkan subgroup/flags/limits, supports >4 weight chunks, and hardens HTTP input validation/auth/framing; swarm test harness 387 fake/unit checks pass."
+  "robustness_notes": "Final hardened build also fixes shared-memory reduction races in g_attn_chunk/g_attn_prep, validates pos<max_seq, zeros KV on init/reset, checks Vulkan subgroup/flags/limits, supports >4 weight chunks, hardens HTTP input validation/auth/framing, adds pipeline cache/device-loss latching/capability-ranked device fallback, strict FV51 header/tensor validation, NEON NF4/NF5/NF3 matvecs with reference tests, skip-LM-head prompt prefill, and prompt-state snapshot cache; deep offline regression suite has 394 checks. Round-2 GPU parity/snapshot tests passed under heavy unrelated external CPU load; historical throughput numbers above were measured on quieter runs."
 }

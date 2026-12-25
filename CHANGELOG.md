@@ -28,7 +28,7 @@
   License 1.1 in `MODEL_LICENSE.md`; Apache-2.0 copy in
   `third_party/Apache-2.0.txt`; corrected NOTICE/README for modified bundled
   assets and "Powered by Neutrino, Fermion Research" attribution.
-- **Tests/CI:** `tests/test_deep.py` offline regression suite (388 checks:
+- **Tests/CI:** `tests/test_deep.py` offline regression suite (394 checks:
   validation, HTTP hardening, prompt cache/snapshot, fake-weights loader,
   shader/source sanity) wired into CI, `verify_all.sh`, and `swarm_test.sh`.
 

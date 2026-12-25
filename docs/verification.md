@@ -536,3 +536,105 @@ Aurora device by the owner. Default reply limit remains 1024 (owner question 1
 deferred); CORS default is now off and the server exits on engine failure
 (owner questions 2–3 applied per trial patch). Licence/NOTICE texts were not
 changed (owner question 4 still open).
+
+## 10. Swarm review round 2 (commits `91f2176`, `65a4935`)
+
+Seven parallel specialist reviews (Vulkan sync/GPU, server API/security, OpenAI
+client compatibility, inference optimization, licence/release compliance,
+independent regression, deep QA harness) plus direct web research reviewed
+`master` after the PR #1 merge. Accepted findings were implemented and pushed:
+
+- `91f2176` — skip the LM head when logits are not requested; NEON NF4/NF5/NF3
+  CPU matvecs with reference tests; Vulkan pipeline cache, device-loss latching,
+  bounded fence timeout and capability-ranked device fallback; strict weights
+  loader validation (bounded JSON, payload offsets, dtype/shape/duplicates);
+  server framing/Host/Origin/idle-state/empty-engine fixes; OpenAI-compatible
+  responses/streaming-usage/schema fixes; canonical MIT license plus FCL 1.1,
+  Apache-2.0 and NOTICE attribution files.
+- `65a4935` — prompt-end state snapshot/restore for multi-turn prompt cache
+  (`cache_source: "prompt_state"`), saved-logit exact-prompt reuse, non-fatal
+  snapshot failures, additional snapshot/loader tests and docs.
+
+### 10.1 Offline verification
+
+```text
+$ ./scripts/verify_all.sh
+test_kernels: nf4 maxdiff 5.96e-07, nf5 3.58e-07, nf3 5.96e-07; hyb/kv checks pass
+test_frontend / test_fuzz / test_security: pass
+tests/test_harness.py: 6 passed, 0 failed, 3 skipped (fast suites)
+scripts/deep_test.sh: 394 passed, 0 failed (validation, HTTP hardening, prompt
+  cache incl. snapshot, fake-weights loader incl. new malformed variants,
+  shader/source sanity)
+tests/test_server.py (fast): 16 tests OK, 2 slow tests skipped
+tools/inspect_weights.py: VALIDATION PASSED: 100% of tensors parsed cleanly.
+scripts/validate_shaders.sh: all shaders compiled and passed spirv-val
+```
+
+A one-core synthetic NF4 matvec microbenchmark (2048×2304, interleaved scalar
+vs NEON in the same process, outside the repo) measured ~4.9× speedup with
+maxdiff ~2.9e-06; all three NEON kernels are covered by exact synthetic
+reference tests in `tests/test_kernels.cpp`.
+
+### 10.2 Real-weight GPU verification (final tree)
+
+All GPU checks were run serially (one model process at a time; the machine had
+heavy unrelated Chromium/ffmpeg load during part of this round, so wall-clock
+timings are conservative):
+
+```text
+$ ./build/test_vulkan models/neutrino-2-mac.weights
+... all tensor matvecs finite and matching CPU; maxdiff <= 7.15e-07, cos 1.000000
+exit 0
+
+$ ./build/test_graph models/neutrino-2-mac.weights
+step 0 tok 0:    maxdiff 1.347e+00 cos 0.9995112 top1eq 1
+step 1 tok 9707: maxdiff 2.175e+00 cos 0.9987552 top1eq 1
+step 2 tok 13:   maxdiff 1.737e+00 cos 0.9994455 top1eq 1
+GRAPH PARITY PASS (compressed-KV tolerance)
+
+$ .venv/bin/python tests/test_parity.py
+[parity] prompt_2plus2:  tokens_equal=True maxdiff=3.045e+00 cos_all=0.99384232 -> PASS
+[parity] embedding_tiers: tokens_equal=True maxdiff=3.609e+00 cos_all=0.99726943 -> PASS
+PARITY GATE PASSED
+```
+
+Prompt-state snapshot smoke on the real weights (Vulkan graph, greedy seed 0):
+
+```text
+no-thinking turn:
+  turn1: cached=0, 2 generated tokens, answer "4"
+  turn2 (shares turn1 prompt prefix, diverges in assistant message):
+      cached_tokens=142 == len(turn1 prompt 142), answer "6"
+      cold reference after reset: cached=0, generated_ids identical
+  exact repeat of turn2: cached_tokens=167 == prompt_tokens=167, generated_ids identical
+
+thinking-effort "medium" turn:
+  turn2 cached_tokens=113 == len(turn1 prompt 113); cold reference generated_ids identical
+```
+
+The final tree was also re-run through the real 8K needle test (8016 prompt
+tokens, full prefill + generation via `scripts/needle_test.py` with the repo
+checkout and current `libneutrino_ffi.so`; the script now prefers the checkout
+over a stale installed launcher):
+
+```text
+[needle] prompt chars=49336 tokens=8016 ctx=12288 backend=vulkan
+739184
+[neutrino] backend=vulkan: Apple M5 (G17G C0) | 4 weight chunks 4.62 GB uploaded, maxAlloc=137.44 GB
+[needle] elapsed=326.8s pass=True
+```
+
+The exact answer `739184` (the buried archive identifier) was recalled on the
+round-2 build, including skip-LM-head prompt processing, pipeline cache,
+device-loss latching and prompt snapshot support.
+
+### 10.3 Full real-CPU server suite
+
+Even with the unrelated Chromium load, the complete real-CPU server suite
+(including non-streaming generation and live SSE) passed:
+
+```text
+$ .venv/bin/python tests/test_server.py
+Ran 16 tests in 72.544s
+OK
+```
