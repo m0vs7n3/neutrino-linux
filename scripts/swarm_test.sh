@@ -1,7 +1,7 @@
 #!/bin/sh
 # Offline swarm verification wrapper for neutrino-linux.
 # Builds the native artifacts, runs the fast C++/Python unit suites, then
-# runs the Python test harness (which writes docs/test-report.json by default).
+# runs the Python test harness (which writes build/test-report.json by default).
 # Extra arguments are forwarded to tests/test_harness.py (e.g. --gpu, --json PATH).
 set -eu
 

@@ -326,7 +326,8 @@ for default assets/weights/lib when the frontend is launched from elsewhere.
 | Port | `--port PORT` | `NEUTRINO_PORT` | `port` | `8000` | `serve` only; avoid 8080/8090. |
 | API key | `--api-key KEY` | `NEUTRINO_API_KEY` | `api_key` | empty (auth off) | `--api-key ""` disables auth. Protects `/v1/*` except health/metrics. |
 | Queue timeout | `--queue-timeout S` | — | `queue_timeout` | `120` | Max wait for the one generation slot; `0` fails fast with 429. |
-| CORS origin | `--cors-origin ORIGIN` | — | `cors_origin` | `*` | `Access-Control-Allow-Origin` value. |
+| CORS origin | `--cors-origin ORIGIN` | — | `cors_origin` | none | Web origin that may use the server from a browser, or `*`. |
+| Host names | `--allowed-host NAME` | — | `allowed_hosts` | none | Names clients may use besides `localhost` and IP addresses. |
 | Request body limit | `--max-body-bytes N` | — | `max_body_bytes` | `33554432` (32 MiB) | Larger bodies get HTTP 413. |
 | Output ceiling | `--max-new-ceiling N` | — | `max_new_ceiling` | none | Clamps client-requested output tokens. |
 | Client timeout | `--client-timeout S` | — | `client_timeout` | `60` | Socket read/write timeout. |

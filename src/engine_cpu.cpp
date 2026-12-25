@@ -109,9 +109,15 @@ bool EngineCPU::init(const FV51Weights* weights, uint32_t max_seq, uint32_t n_th
   dn_rot8_.assign(8 * kI, 0.0f);
 
   graph_ = false;
+  graph_error_.clear();
   if (vk_ && vk_->ok()) {
-    std::string gerr;
-    if (vk_->graph_init(*w_, max_seq_, gerr)) graph_ = true;
+    graph_ = vk_->graph_init(*w_, max_seq_, graph_error_);
+    if (graph_) {
+      graph_error_.clear();
+    } else if (require_graph_) {
+      err = "the full GPU graph cannot start: " + graph_error_;
+      return false;
+    }
   }
   passes_.clear();
   passes_.resize(48);

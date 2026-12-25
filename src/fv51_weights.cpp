@@ -11,6 +11,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <map>
+#include <string_view>
+#include <unordered_map>
 #include <variant>
 
 namespace n2 {
@@ -82,6 +84,52 @@ struct JVal {
   }
 };
 
+// Size in bytes of every tensor except the MoE payloads, whose size depends on the expert ranks.
+uint64_t expected_bytes(std::string_view name, const ModelConfig& cfg) {
+  static const std::unordered_map<std::string_view, uint64_t> kFixed = {
+      {"embed.tier_of_tok", 200058}, {"embed.row_of_tok", 800232}, {"embed.q4_q", 18874368},
+      {"embed.q4_sc", 589824}, {"embed.q3_q", 28311552}, {"embed.q3_sc", 1179648},
+      {"embed.tail_p", 76027392}, {"embed.tail_al", 301696}, {"embed.t0_w", 534528},
+      {"embed.sg", 9216}, {"embed.Q", 324}, {"side.embed_tokens.embed_norm.weight", 9216},
+      {"head.t1_pay", 37748736}, {"head.t1_sc", 1179648}, {"head.t2_pay", 56623104},
+      {"head.t2_sc", 2359296}, {"head.t3_pay", 58576896}, {"head.t3_al", 203392},
+      {"head.t0_w", 267264}, {"head.inv_perm", 800232}, {"head.sg", 9216}, {"head.Q", 324},
+      {"side.final_input.query", 9216}, {"side.norm.weight", 9216}, {"side.message_input.query", 442368},
+      {"router_bias", 12288}, {"exp_cb128k", 131072}, {"vocab_cb128k", 131072}, {"vocab_lut_i8", 4096},
+      // the rest without the layer prefix
+      {"sg.attn_in", 9216}, {"Q.attn_in", 324}, {"sg.o_in", 12288}, {"Q.o_in", 36}, {"sg.gu", 9216},
+      {"Q.gu", 324}, {"sg.dn", 4608}, {"Q.dn", 324}, {"attn.q.pay", 3538944}, {"attn.q.sc", 110592},
+      {"attn.og.pay", 3538944}, {"attn.og.sc", 110592}, {"attn.o.pay", 3538944}, {"attn.o.sc", 110592},
+      {"attn.rel.pay", 442368}, {"attn.rel.sc", 13824}, {"attn.q.eora_A", 196608}, {"attn.q.eora_B", 147456},
+      {"attn.o.eora_A", 147456}, {"attn.o.eora_B", 196608}, {"moe.gu_al", 589824}, {"moe.dn_al", 589824},
+      {"moe.meta", 2048}, {"mlp.gate.weight", 589824}, {"mlp_input.query", 9216},
+      {"input_layernorm.weight", 9216}, {"q_input_layernorm.weight", 9216}, {"k_input_layernorm.weight", 9216},
+      {"v_input_layernorm.weight", 9216}, {"post_attention_layernorm.weight", 9216},
+      {"self_attn.k_proj.sconv.conv1d.weight", 16384}, {"self_attn.v_proj.sconv.conv1d.weight", 16384},
+      {"self_attn.k_proj.sconv.static_weight", 16384}, {"self_attn.v_proj.sconv.static_weight", 16384},
+      {"self_attn.k_proj.sconv.weight_proj.weight", 294912}, {"self_attn.v_proj.sconv.weight_proj.weight", 294912},
+      {"self_attn.q_proj.norm.scale", 12288}, {"self_attn.relative_position_bias.norm.scale", 1536},
+      {"self_attn.relative_position_bias.proj", 65536}, {"self_attn.sink_proj.weight", 221184},
+      {"post_attention_convolution.conv1d.weight", 36864}, {"post_mlp_convolution.conv1d.weight", 36864},
+  };
+  if (auto it = kFixed.find(name); it != kFixed.end()) return it->second;
+  unsigned layer = 0;
+  int used = 0;
+  const std::string full(name);
+  if (std::sscanf(full.c_str(), "L%2u.%n", &layer, &used) < 1 || used == 0)
+    if (std::sscanf(full.c_str(), "side.layers.%u.%n", &layer, &used) < 1 || used == 0) return 0;
+  const std::string_view rest = name.substr(static_cast<size_t>(used));
+  const bool loop = cfg.is_loop(layer);
+  if (rest == "attn.k.pay" || rest == "attn.v.pay") return loop ? 1474560 : 1179648;
+  if (rest == "attn.k.sc" || rest == "attn.v.sc") return loop ? 73728 : 36864;
+  if (rest == "attention_input.query") return cfg.is_local(layer) ? 9216 : 27648;
+  if (rest.ends_with("_message_gate.down_proj.weight")) return 589824;
+  if (rest.ends_with("_message_gate.forget_gate_proj.weight")) return 294912;
+  if (rest.ends_with("_message_gate.message_gate_proj.weight")) return 294912;
+  auto it = kFixed.find(rest);
+  return it == kFixed.end() ? 0 : it->second;
+}
+
 class JsonParser {
  public:
   JsonParser(const char* s, size_t n) : s_(s), n_(n) {}
@@ -96,6 +144,7 @@ class JsonParser {
   const char* s_;
   size_t n_;
   size_t p_ = 0;
+  int depth_ = 0;
 
   void skip_ws() {
     while (p_ < n_ && std::isspace(static_cast<unsigned char>(s_[p_]))) ++p_;
@@ -107,8 +156,16 @@ class JsonParser {
       return false;
     }
     char c = s_[p_];
-    if (c == '{') return parse_obj(out, err);
-    if (c == '[') return parse_arr(out, err);
+    if (c == '{' || c == '[') {
+      if (depth_ == 32) {
+        err = "nested too deeply";
+        return false;
+      }
+      ++depth_;
+      const bool ok = c == '{' ? parse_obj(out, err) : parse_arr(out, err);
+      --depth_;
+      return ok;
+    }
     if (c == '"') {
       std::string str;
       if (!parse_str(str, err)) return false;
@@ -302,7 +359,7 @@ bool FV51Weights::load(const std::string& path, std::string& err) {
   }
   uint64_t hdr_len = 0;
   std::memcpy(&hdr_len, map_base_ + 8, 8);
-  if (16 + hdr_len > map_size_) {
+  if (hdr_len > map_size_ - 16) {
     err = "header exceeds file size";
     return false;
   }
@@ -371,6 +428,23 @@ bool FV51Weights::load(const std::string& path, std::string& err) {
   if (auto* em = root.get("embed_meta")) {
     if (auto* v = em->get("tail_r")) cfg_.embed_tail_r = static_cast<uint32_t>(v->as_u64());
   }
+  // The kernels are written for exactly these numbers; others would read outside the tensors.
+  using C = ModelConfig;
+  for (auto f : {&C::hidden_size, &C::num_hidden_layers, &C::num_attention_heads, &C::num_key_value_heads,
+                 &C::head_dim, &C::d_rel, &C::rel_extent, &C::sliding_window_size, &C::sconv_kernel_size,
+                 &C::n_layers_per_attn_res_block, &C::n_routed_experts, &C::num_experts_per_tok,
+                 &C::intermediate_size, &C::unpadded_vocab_size, &C::core_start, &C::core_end,
+                 &C::num_loop_passes, &C::gate_rank, &C::head_n4, &C::head_n3, &C::head_nt, &C::head_n0,
+                 &C::embed_tail_r}) {
+    if (cfg_.*f != C{}.*f) {
+      err = "this model shape is not supported";
+      return false;
+    }
+  }
+  if (cfg_.local_layer_mask != 0x7DF7DFu) {  // all layers except 5, 11, 17 and 23
+    err = "unexpected local_layer_ids";
+    return false;
+  }
 
   // Parse entries
   auto* entries = root.get("entries");
@@ -393,7 +467,7 @@ bool FV51Weights::load(const std::string& path, std::string& err) {
     tv.offset = off->as_u64();
     tv.nbytes = nb->as_u64();
     tv.dtype = dt->as_str();
-    if (tv.offset + tv.nbytes > map_size_) {
+    if (tv.nbytes > map_size_ || tv.offset > map_size_ - tv.nbytes) {
       err = "tensor out of bounds: " + nm->as_str();
       return false;
     }
@@ -406,7 +480,14 @@ bool FV51Weights::load(const std::string& path, std::string& err) {
 
   auto req = [&](const std::string& name) -> const TensorView* {
     const TensorView* tv = find(name);
-    if (!tv) err = "missing required tensor: " + name;
+    if (!tv) {
+      err = "missing required tensor: " + name;
+      return nullptr;
+    }
+    if (const uint64_t want = expected_bytes(name, cfg_); want && tv->nbytes != want) {
+      err = "wrong size of tensor " + name;
+      return nullptr;
+    }
     return tv;
   };
 
@@ -611,6 +692,16 @@ bool FV51Weights::load(const std::string& path, std::string& err) {
     t = req(LP + "moe.dn_pay"); if (!t) return false; lw.moe_dn_pay = t->u8();
     t = req(LP + "moe.dn_al");  if (!t) return false; lw.moe_dn_al = t->f16();
     t = req(LP + "moe.meta");   if (!t) return false; lw.moe_meta = t->u32();
+    // Per expert: rank and byte offset of its up (gu) and down (dn) matrix.
+    const uint64_t gu_size = find(LP + "moe.gu_pay")->nbytes, dn_size = find(LP + "moe.dn_pay")->nbytes;
+    for (uint32_t e = 0; e < 128; ++e) {
+      const uint32_t* m = lw.moe_meta + e * 4;
+      if (m[0] < 4 || m[0] > 8 || m[1] < 4 || m[1] > 8 || m[2] + uint64_t(m[0]) * 165888 > gu_size ||
+          m[3] + uint64_t(m[1]) * 82944 > dn_size) {
+        err = "bad expert table in " + LP + "moe.meta";
+        return false;
+      }
+    }
   }
 
   return true;

@@ -26,7 +26,8 @@ cmake -S "$ROOT" -B "$ROOT/build" -G Ninja -DCMAKE_BUILD_TYPE=Release >/dev/null
 cmake --build "$ROOT/build" -j "$JOBS"
 
 mkdir -p "$LIBDIR" "$BINDIR"
-cp -f "$ROOT/build/libneutrino_ffi.so" "$LIBDIR/libneutrino_ffi.so"
+# install replaces the file; cp would write into the library of a running server and crash it
+install -m755 "$ROOT/build/libneutrino_ffi.so" "$LIBDIR/libneutrino_ffi.so"
 # Install a self-contained copy of the frontend and tokenizer assets so the
 # launcher keeps working if the source checkout is moved (weights stay wherever
 # the user keeps them; override with --weights or NEUTRINO_WEIGHTS).

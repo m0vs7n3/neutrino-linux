@@ -23,7 +23,8 @@ class VulkanBackend {
   VulkanBackend(const VulkanBackend&) = delete;
   VulkanBackend& operator=(const VulkanBackend&) = delete;
 
-  bool init(const FV51Weights& w, std::string& err);
+  // Without allow_software, a software driver such as llvmpipe is refused: it is slower than the CPU path.
+  bool init(const FV51Weights& w, std::string& err, bool allow_software = true);
   void shutdown();
   bool ok() const { return ok_; }
   const std::string& info() const { return info_; }

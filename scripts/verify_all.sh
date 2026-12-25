@@ -29,7 +29,7 @@ echo "== security hardening tests =="
 
 if [ -f tests/test_harness.py ]; then
   echo "== test harness (fast, fake-engine) =="
-  "$PY" tests/test_harness.py --json docs/test-report.json
+  "$PY" tests/test_harness.py --json build/test-report.json
 fi
 
 echo "== fast server tests =="

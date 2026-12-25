@@ -36,7 +36,7 @@ static N2Engine* create_impl(const char* weights_path, uint32_t max_seq, uint32_
     // large-context requests (e.g. 32K) don't fragment unified memory.
     if (use_vulkan) {
       auto vk = std::make_unique<n2::VulkanBackend>();
-      if (vk->init(h->weights, err)) {
+      if (vk->init(h->weights, err, use_vulkan == 1)) {
         h->backend_info = vk->info();
         h->backend = 1;
         h->vk = std::move(vk);
@@ -51,11 +51,13 @@ static N2Engine* create_impl(const char* weights_path, uint32_t max_seq, uint32_
       h->backend_info = "CPU";
       h->backend = 0;
     }
-    if (h->vk) h->engine.set_vulkan(h->vk.get());
+    if (h->vk) h->engine.set_vulkan(h->vk.get(), use_vulkan == 1);
     if (!h->engine.init(&h->weights, max_seq, n_threads, err)) {
       set_err(errbuf, errlen, err);
       return nullptr;
     }
+    if (!h->engine.graph_error().empty())
+      h->backend_info += " [slow hybrid path, no GPU graph: " + h->engine.graph_error() + "]";
     if (errbuf && errlen) errbuf[0] = '\0';
     return h.release();
   } catch (const std::exception& e) {

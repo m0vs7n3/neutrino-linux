@@ -80,7 +80,7 @@ int main(int argc, char** argv) {
     vk = std::make_unique<n2::VulkanBackend>();
     std::string verr;
     auto v0 = clock::now();
-    if (vk->init(w, verr)) {
+    if (vk->init(w, verr, backend == "vulkan")) {
       backend_info = vk->info();
     } else if (backend == "vulkan") {
       std::fprintf(stderr, "vulkan init failed: %s\n", verr.c_str());
@@ -92,11 +92,12 @@ int main(int argc, char** argv) {
     auto v1 = clock::now();
     std::fprintf(stderr, "vulkan init %.2f s\n", std::chrono::duration<double>(v1 - v0).count());
   }
+  if (vk) eng.set_vulkan(vk.get(), backend == "vulkan");   // before init(), which starts the graph
   if (!eng.init(&w, ctx, threads, err)) {
     std::fprintf(stderr, "init failed: %s\n", err.c_str());
     return 1;
   }
-  if (vk) eng.set_vulkan(vk.get());
+  if (!eng.graph_error().empty()) std::fprintf(stderr, "no GPU graph, slow hybrid path: %s\n", eng.graph_error().c_str());
   auto t1 = clock::now();
   std::printf("Loaded %s (ctx=%u threads=%u kv=%.1f MiB backend=%s: %s) in %.2f s\n", weights.c_str(), ctx,
               threads, eng.kv_bytes() / 1048576.0, backend.c_str(), backend_info.c_str(),
