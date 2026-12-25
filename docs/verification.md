@@ -480,7 +480,21 @@ $ .venv/bin/python tests/test_harness.py --gpu
   ... 7 passed, 0 failed, 2 skipped (gpu_graph PASS 4 checks)
 ```
 Fast server suite (`NEUTRINO_SKIP_SLOW=1 tests/test_server.py`): 16 tests OK
-(2 skipped). Full server suite (real CPU generation + live SSE) previously
-16/16 OK (160.7 s). `tests/test_graph` and `tests/test_parity.py` values are
+(2 skipped). Full server suite (real CPU generation + live SSE) on the final
+hardened build: 16/16 OK (77.0 s). `tests/test_graph` and `tests/test_parity.py` values are
 unchanged by the race fixes (top-1 greedy matches; compressed-KV cosine
 0.9939–0.9995; fp16-KV A/B cosine ≥0.999989).
+
+
+### 8.3 Full verification script on the final build
+
+`RUN_VULKAN=1 ./scripts/verify_all.sh` completed successfully:
+- `test_kernels`: all synthetic kernels passed
+- `test_frontend`, `test_fuzz`, `test_security`: passed
+- `test_harness`: 6 passed / 0 failed / 3 skipped (387 checks; `--gpu` run: 7 passed incl. `gpu_graph`)
+- fast server suite: 16 tests OK (2 slow tests skipped)
+- `inspect_weights.py`: `VALIDATION PASSED: 100% of tensors parsed cleanly.`
+- `test_vulkan`: all matvec/tensor parity maxdiff 0.00–6.56e-7, cos 1.000000
+- `test_graph`: GRAPH PARITY PASS (compressed-KV tolerance; identical top-1)
+- `bench_graph 2048 0 10 0`: 24.83 tok/s wall incl. logits readback (GPU 38.0 ms/token, peak RSS 7,791 MiB)
+- `bench_graph 131072 0 1 131067`: 10.91 tok/s at pos 131,069 (GPU 89.8 ms), peak RSS 8,182 MiB
