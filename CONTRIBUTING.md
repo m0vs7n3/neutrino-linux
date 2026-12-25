@@ -1,6 +1,7 @@
 # Contributing to neutrino-linux
 
-Thanks for helping make a fast, native Linux runtime for Neutrino-2!
+Thanks for helping make a fast, native Linux runtime for Neutrino-2! By
+participating, you agree to follow the [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ## Development setup
 
@@ -30,7 +31,9 @@ sha256sum models/neutrino-2-mac.weights
 ```
 
 This builds everything and runs synthetic kernels, frontend tests, fuzz/error
-tests, the fake-engine test harness, and fast server validation tests.
+tests, the fake-engine test harness, the 394-check offline deep suite
+(`scripts/deep_test.sh`), and fast server validation tests. CI runs the same
+offline checks on x86_64 and aarch64.
 
 ## Real-weight checks
 
@@ -80,8 +83,19 @@ RUN_FULL=1 ./scripts/verify_all.sh
 
 ## Reporting bugs / security
 
-Open a GitHub issue with:
+Open a GitHub issue using the issue templates with:
 - commit hash, command line, backend (`cpu`/`vulkan`), context size,
 - full error text and `dmesg` tail if a GPU/driver fault occurred,
 - whether the issue reproduces without model weights (fast tests).
 Do not paste API keys or private prompt contents.
+
+For security vulnerabilities, **do not open a public issue** — follow the
+[Security policy](SECURITY.md) and report privately via GitHub Security
+Advisories.
+
+## Documentation map
+
+See [`docs/README.md`](docs/README.md) for the architecture, API, format spec,
+compressed KV, draft-head notes, verification evidence, benchmarks and
+troubleshooting guides. Keep measured claims tied to exact commands, and add
+supporting evidence to `docs/verification.md` / `docs/benchmarks.json`.

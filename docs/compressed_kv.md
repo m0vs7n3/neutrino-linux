@@ -21,8 +21,10 @@ Global passes of the Vulkan graph use a **simplified per-token K4/V2** cache:
   Hadamard to the merged V vector before the o-gate sigmoid, then performs the
   usual `o_mid` rotation.
 
-Quality versus the fp32/fp16-KV CPU reference: parity fixtures show cosine
-~0.9988–0.9995 and identical top-1 greedy tokens (`docs/benchmarks.json`).
+Quality versus the fp32/fp16-KV CPU reference: full-graph `test_graph` steps
+show cosine 0.9988–0.9995 with identical top-1 greedy tokens; parity fixtures
+(`prompt_2plus2`, `embedding_tiers`) keep identical greedy tokens with cosine
+0.9938 and 0.9973 respectively (`docs/benchmarks.json`).
 
 ## Reference Fermion format (for exact future implementation)
 

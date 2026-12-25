@@ -149,20 +149,20 @@
     "test_graph_steps": [
       {
         "token": 0,
-        "max_logit_diff": 1.349,
-        "cos": 0.9995108,
+        "max_logit_diff": 1.347,
+        "cos": 0.9995112,
         "top1_equal": true
       },
       {
         "token": 9707,
-        "max_logit_diff": 2.172,
-        "cos": 0.9987567,
+        "max_logit_diff": 2.175,
+        "cos": 0.9987552,
         "top1_equal": true
       },
       {
         "token": 13,
         "max_logit_diff": 1.737,
-        "cos": 0.9994454,
+        "cos": 0.9994455,
         "top1_equal": true
       }
     ],
@@ -170,14 +170,14 @@
       {
         "name": "prompt_2plus2",
         "tokens_equal": true,
-        "maxdiff": 3.031,
-        "cos_all": 0.9938741
+        "maxdiff": 3.045,
+        "cos_all": 0.99384232
       },
       {
         "name": "embedding_tiers",
         "tokens_equal": true,
-        "maxdiff": 3.733,
-        "cos_all": 0.99746551
+        "maxdiff": 3.609,
+        "cos_all": 0.99726943
       }
     ],
     "fp16_ab": "N2_KV_MODE=fp16 graph vs CPU fixture: maxdiff 0.013-0.21, cosine 0.999989-0.9999999 (discrete expert flips account for the larger per-element diff at step 1)."
@@ -187,16 +187,16 @@
     "backend": "vulkan compressed K4/V2 global KV",
     "answer": "739184",
     "exact_match": true,
-    "elapsed_seconds": 358.4,
+    "elapsed_seconds": 326.8,
     "script": "scripts/needle_test.py --backend vulkan --ctx 12288 --threads 4 --fillers 420",
-    "note": "An earlier prompt using the words 'secret validation code' triggered the model's own refusal/hallucination behaviour even on fp16/CPU paths; switching to a neutral numeric identifier tests KV retrieval itself."
+    "note": "An earlier prompt using the words 'secret validation code' triggered the model's own refusal/hallucination behaviour even on fp16/CPU paths; switching to a neutral numeric identifier tests KV retrieval itself. Final v0.3.0 tree rerun elapsed 326.8 s and recalled 739184 exactly; an earlier run measured 358.4 s."
   },
   "gates": {
     "prefill_25_tok_s_1k": "MET: 25.10 tok/s on 1019-token prompt (985 user tokens), final build (range 25.1-25.5)",
     "decode_10_tok_s_16k": "MET: 19.8-20.3 tok/s at 16K position (pos 16381); 16.6-17.7 at 32K; 13.9-14.0 at 65K; 10.0-10.3 at 131K (valid position-stepped kernel timings)",
     "kv_131k_le_1_1_gib": "MET: 980 MiB KV at ctx 131072",
     "rss_le_10_gib_32k_65k_131k": "MET: max observed 8127 / 8613 / 9365 MiB peak RSS across runs",
-    "needle_8k": "MET: exact identifier recalled from 8016-token context",
+    "needle_8k": "MET: exact identifier 739184 recalled from 8016-token context (326.8 s final v0.3.0 tree; earlier run 358.4 s)",
     "spec_decode_equal_greedy_and_target_sampling": "NOT MET: speculative decoding with the real Neutrino-2-Draft checkpoint is not implemented",
     "exact_k4v2_k3v2_bitstream": "NOT MET: simplified per-token K4/V2 format; no separate k3v2 mode (N2_KV_MODE=fp16 exists for comparison)"
   },

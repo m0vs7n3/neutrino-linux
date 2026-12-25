@@ -3,14 +3,24 @@ name: CI
 on:
   push:
   pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build-and-test:
+    name: build-and-test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, ubuntu-24.04-arm]
-    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - name: Install build dependencies
@@ -34,9 +44,12 @@ jobs:
           .venv/bin/python tests/test_frontend.py
           .venv/bin/python tests/test_fuzz.py
           .venv/bin/python tests/test_security.py
-          if [ -f tests/test_harness.py ]; then
-            .venv/bin/python tests/test_harness.py --json build/test-report.json
-          fi
-          if [ -f scripts/deep_test.sh ]; then
-            ./scripts/deep_test.sh
-          fi
+          .venv/bin/python tests/test_harness.py --json build/test-report.json
+          ./scripts/deep_test.sh
+      - name: Upload test report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-report-${{ matrix.os }}
+          path: build/test-report.json
+          if-no-files-found: ignore

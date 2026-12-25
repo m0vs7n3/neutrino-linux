@@ -1,28 +1,55 @@
-# neutrino-linux
+<p align="center">
+  <img src="assets/brand/banner.svg" alt="neutrino-linux — real Neutrino-2 inference, native on Linux" width="100%">
+</p>
 
-Native **Linux aarch64** inference for the real
-**`FermionResearch/Neutrino-2`** checkpoint (`neutrino-2-mac.weights`, 4.84 GB,
-`FV51MAC1`) — built for an Apple M5 running Arch Linux ARM with Mesa's
-**Vulkan Aurora** driver, and usable in CPU fallback mode on other aarch64
-Linux machines.
+<p align="center">
+  <a href="https://github.com/m0vs7n3/neutrino-linux/actions/workflows/ci.yml"><img src="https://github.com/m0vs7n3/neutrino-linux/actions/workflows/ci.yml/badge.svg?branch=master" alt="CI"></a>
+  <a href="https://github.com/m0vs7n3/neutrino-linux/releases/latest"><img src="https://img.shields.io/github/v/release/m0vs7n3/neutrino-linux?style=flat-square&color=22d3ee&label=release" alt="Latest release"></a>
+  <img src="https://img.shields.io/badge/platform-Linux%20aarch64-0f172a?style=flat-square" alt="Platform: Linux aarch64">
+  <img src="https://img.shields.io/badge/Vulkan-1.3%20Aurora-3b82f6?style=flat-square" alt="Vulkan 1.3 Aurora">
+  <img src="https://img.shields.io/badge/python-3.11%2B-f59e0b?style=flat-square" alt="Python 3.11+">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/code%20license-MIT-22c55e?style=flat-square" alt="Code license: MIT"></a>
+  <a href="MODEL_LICENSE.md"><img src="https://img.shields.io/badge/model%20license-Fermion%20Community%201.1-8b5cf6?style=flat-square" alt="Model license: Fermion Community License 1.1"></a>
+</p>
 
-No macOS, no FEX, no substitutes: the C++20 engine `mmap`s the real
-`FV51MAC1` container, parses its tensor directory and codebooks, implements the
-48-pass looped MoE + block-attention-residual graph, and runs the real
-checkpoint. The repository also ships CPU NEON + Vulkan Aurora kernels, a
-Python frontend with the bundled tokenizer/chat template, and an
-OpenAI-compatible HTTP server with live SSE streaming.
+<p align="center">
+  <strong>Native Linux/aarch64 inference for the real <code>FermionResearch/Neutrino-2</code> checkpoint.</strong><br>
+  No macOS. No FEX. No substitutes.
+</p>
+
+`neutrino-linux` is a C++20 engine and Python frontend that `mmap`s the real
+4.84 GB `FV51MAC1` checkpoint, parses its 1,149-tensor directory and codebooks,
+implements the 48-pass looped MoE + block-attention-residual graph, and runs it
+natively with **Vulkan Aurora** on Apple M5 Linux (plus a CPU NEON fallback).
+It ships a polished CLI and an OpenAI-compatible HTTP server with live SSE
+streaming, tool-call parsing, prompt-state caching, and reproducible
+real-weight verification.
 
 **At a glance:** 25.1–25.5 tok/s prefill on a 1K prompt, ~26.9 tok/s short
 decode, 19.8–20.3 / 16.6–17.7 / 13.9–14.0 / 10.0–10.3 tok/s at 16K / 32K /
 65K / 131K positions, 980 MiB KV at 131K, and exact recall of an identifier
-buried in an 8K-token prompt. All numbers are measured on real weights on the
-machine above; see [Performance](#performance) and
-[`docs/benchmarks.json`](docs/benchmarks.json).
+buried in an 8K-token prompt (final-tree run: 326.8 s). All numbers are
+measured on real weights on the machine above; see
+[Performance](#performance) and [`docs/benchmarks.json`](docs/benchmarks.json).
 
-> **Status:** v0.2.0. Working end-to-end on real weights. Speculative decoding
+> [!NOTE]
+> **Status: v0.3.0 — usable end-to-end on real weights.** Speculative decoding
 > and exact Fermion `k4v2`/`k3v2` bitstream compatibility are **not**
-> implemented — see [Limitations](#limitations-and-not-yet-met-gates).
+> implemented — see [Limitations and not-yet-met gates](#limitations-and-not-yet-met-gates).
+> New in 0.3.0: prompt-state cache for multi-turn reuse, LM-head skipping on
+> prompt tokens, CPU NEON kernels, stricter weights loading, and hardened
+> Vulkan/HTTP paths ([release notes](https://github.com/m0vs7n3/neutrino-linux/releases/tag/v0.3.0)).
+
+<p align="center">
+  <a href="#quickstart">Quickstart</a> ·
+  <a href="#using-the-cli">CLI</a> ·
+  <a href="#openai-compatible-server">HTTP API</a> ·
+  <a href="#architecture-overview">Architecture</a> ·
+  <a href="#performance">Performance</a> ·
+  <a href="#testing-and-verification">Verification</a> ·
+  <a href="#documentation-map">Docs</a> ·
+  <a href="CONTRIBUTING.md">Contributing</a>
+</p>
 
 ---
 
@@ -34,8 +61,9 @@ machine above; see [Performance](#performance) and
   - **Vulkan Aurora** — full GPU-resident token graph: all 48 passes plus the
     LM head in a single compute submission per token, 4.62 GB of weights
     uploaded in 4 chunks, compressed global KV.
-  - **CPU NEON** — fp32-accumulating reference path with fp16 KV, usable
-    anywhere aarch64 Linux + Vulkan loader are available.
+  - **CPU NEON** — fp32-accumulating reference path with NEON NF4/NF5/NF3
+    matvecs and fp16 KV, usable anywhere aarch64 Linux + Vulkan loader are
+    available (scalar fallback on x86_64).
   - `--backend auto` (default) picks Vulkan when it initializes and falls back
     to CPU otherwise.
 - **Native performance work** — fused compute shaders for block residual /
@@ -49,9 +77,15 @@ machine above; see [Performance](#performance) and
   `/metrics`; live token-by-token SSE; tool-call parsing; stop strings; auth;
   bounded single-generation queue; cancellation; CORS; JSON request logging;
   TOML config; systemd user unit template.
+- **Prompt-state cache** — snapshots local KV rings and conv states at prompt
+  end (~184 MiB) and restores them for later turns that share the prompt
+  prefix, including conversations where generated reasoning is not echoed
+  back. Exact repeated prompts reuse saved logits.
 - **Reproducible checks** — synthetic kernel tests, strict Vulkan-vs-CPU
-  matvec parity, full-graph parity, server/frontend tests, an 8K needle test,
-  and captured evidence in [`docs/verification.md`](docs/verification.md).
+  matvec parity, full-graph parity, a 394-check offline regression suite,
+  server/frontend tests, an 8K needle test, and captured evidence in
+  [`docs/verification.md`](docs/verification.md) and
+  [`docs/benchmarks.json`](docs/benchmarks.json).
 
 ## Requirements
 
@@ -74,6 +108,18 @@ Research for `FermionResearch/Neutrino-2` under the Fermion Community License
 are not redistributed here.
 
 ## Quickstart
+
+**TL;DR** (once prerequisites below are installed):
+
+```bash
+git clone https://github.com/m0vs7n3/neutrino-linux.git
+cd neutrino-linux
+python3 -m venv .venv
+.venv/bin/pip install 'tokenizers>=0.20,<1.0' jinja2 numpy
+./scripts/download_weights.sh
+./scripts/install_local.sh
+neutrino chat --backend vulkan --no-thinking "What is 2+2? Answer with the number."
+```
 
 ### 1. Clone and install Python dependencies
 
@@ -243,14 +289,15 @@ curl -N -s http://127.0.0.1:8000/v1/chat/completions \
 SSE chunks are emitted **live, token by token** (not batched after
 completion): an initial role chunk, `delta` chunks for `reasoning_content` /
 `content` (tool calls only once complete), a final chunk with `finish_reason`
-and `usage`, an optional `choices: []` usage chunk when
+(no non-standard `usage` field), a separate `choices: []` usage chunk when
 `stream_options.include_usage` is true, then `data: [DONE]`. A captured live
 CPU-backend chunk stream (trimmed request ID/fields) looks like:
 
 ```text
 data: {"id":"chatcmpl-...","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"role":"assistant","content":""},"finish_reason":null}]}
 data: {"id":"chatcmpl-...","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":"4"},"finish_reason":null}]}
-data: {"id":"chatcmpl-...","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"stop","usage":{"prompt_tokens":46,"completion_tokens":2,"total_tokens":48}}]}
+data: {"id":"chatcmpl-...","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
+data: {"id":"chatcmpl-...","object":"chat.completion.chunk","choices":[],"usage":{"prompt_tokens":46,"completion_tokens":2,"total_tokens":48}}
 data: [DONE]
 ```
 
@@ -343,25 +390,34 @@ status 2 and a `neutrino: error: ...` message. See
 
 ## Architecture overview
 
-```text
-                       ┌──────────────────────────────────────────────┐
-  CLI: chat/bench      │ tools/neutrino.py (Python 3, .venv)          │
-  HTTP: serve ────────▶│ tokenizer + chat template + sampler + parser  │
-                       │ OpenAI-compatible ThreadingHTTPServer + SSE   │
-                       └──────────────────────┬───────────────────────┘
-                                              │ ctypes C ABI
-                                              ▼
-                       ┌──────────────────────────────────────────────┐
-                       │ libneutrino_ffi.so  (src/ffi.cpp)            │
-                       └──────────────────────┬───────────────────────┘
-                 ┌────────────────────────────┴───────────────────────┐
-                 ▼                                                    ▼
-    ┌────────────────────────────┐                  ┌──────────────────────────────┐
-    │ FV51Weights (mmap)         │                  │ EngineCPU + VulkanBackend    │
-    │ FV51MAC1 header + tensors  │                  │ 48-pass schedule, KV caches  │
-    │ codebook expansion, perms  │                  │ CPU NEON kernels / Aurora    │
-    └────────────────────────────┘                  │ GPU compute graph (shaders)  │
-                                                    └──────────────────────────────┘
+```mermaid
+flowchart TB
+    subgraph FE["Python frontend · tools/neutrino.py"]
+        direction LR
+        CLI["CLI · chat / bench"]
+        HTTP["OpenAI HTTP + SSE"]
+        CORE["Tokenizer · chat template · sampler · parser"]
+        CLI --> CORE
+        HTTP --> CORE
+    end
+
+    subgraph ABI["C ABI"]
+        LIB["libneutrino_ffi.so"]
+    end
+
+    subgraph CPP["C++20 engine"]
+        W["FV51Weights · mmap + codebooks"]
+        CPU["EngineCPU · NEON kernels · fp16 KV"]
+        VK["Vulkan Aurora · full GPU token graph"]
+        W --> CPU
+        W --> VK
+        CPU --> VK
+    end
+
+    CKPT["models/neutrino-2-mac.weights · 4.84 GB · FV51MAC1"] --> W
+    CORE --> LIB
+    LIB --> CPU
+    LIB --> VK
 ```
 
 One token flows through:
@@ -406,8 +462,8 @@ using the final compressed-KV build. The canonical machine-readable table is
 | Context 32,768, position 32,765 | Vulkan full GPU graph, compressed KV | **16.6–17.7 tok/s** (53.7–55.7 ms/token) | KV 380 MiB, scratch 136 MiB, RSS 7,830–8,127 MiB |
 | Context 65,536, position 65,533 | Vulkan full GPU graph, compressed KV | **13.9–14.0 tok/s** (67.9–69.9 ms/token) | KV 580 MiB, scratch 140 MiB, RSS 7,810–8,613 MiB |
 | Context 131,072, position 131,069 | Vulkan full GPU graph, compressed KV | **10.0–10.3 tok/s** (95.9–97.9 ms/token) | KV **980 MiB**, scratch 146 MiB, RSS 8,652–9,365 MiB |
-| Real 8K needle: 8,016-token prompt, `ctx 12288` | Vulkan full GPU graph, compressed KV | recalled **`739184`** exactly; 358.4 s end-to-end | — |
-| `2+2` / coding / reasoning prompts, `--threads 4` | CPU NEON (fp32 math, fp16 KV) | ~0.6–1.3 tok/s (e.g. 1.21 prefill / 1.07 decode on `2+2`) | — |
+| Real 8K needle: 8,016-token prompt, `ctx 12288` | Vulkan full GPU graph, compressed KV | recalled **`739184`** exactly; 326.8 s end-to-end on final tree (earlier 358.4 s) | — |
+| `2+2` / coding / reasoning prompts, `--threads 4` | CPU NEON (fp32 math, fp16 KV) | historical pre-NEON range ~0.6–1.3 tok/s (e.g. 1.21 prefill / 1.07 decode on `2+2`) | — |
 
 \* Unified-memory Vulkan allocation: 4.62 GB uploaded weights in 4 chunks,
 136–146 MiB graph scratch at 32K–131K (small weights, L0/L51/R51 tables,
@@ -430,12 +486,20 @@ buffer. `vkAllocateMemory` succeeded with the desktop session running;
   were not filled by a full prefill.
 - **8K needle:** full real prefill + generation via
   `scripts/needle_test.py --backend vulkan --ctx 12288 --threads 4 --fillers 420`
-  (prompt chars 49336, 8016 tokens, elapsed 358.4 s including
-  load/prefill/decode). The prompt buries a neutral numeric archive identifier
-  near the start; the compressed-KV graph answered `739184`.
-- **CPU:** earlier verification runs measured 1.21 tok/s prefill / 1.07 tok/s
-  decode on `2+2`, 1.24 / 1.27 on a coding prompt, and 1.24 / 1.14 on a
-  reasoning prompt (`--threads 4`). Exact numbers vary by prompt and run.
+  (prompt chars 49336, 8016 tokens, elapsed 326.8 s on the final v0.3.0 tree,
+  including load/prefill/decode; an earlier round measured 358.4 s). The
+  prompt buries a neutral numeric archive identifier near the start; the
+  compressed-KV graph answered `739184`.
+- **CPU:** earlier verification runs (before the v0.3.0 NEON NF4/NF5/NF3
+  kernels) measured 1.21 tok/s prefill / 1.07 tok/s decode on `2+2`,
+  1.24 / 1.27 on a coding prompt, and 1.24 / 1.14 on a reasoning prompt
+  (`--threads 4`). Exact numbers vary by prompt, system load and run. A
+  synthetic NF4 microbenchmark measured ~4.9× scalar-vs-NEON on one core.
+- **v0.3.0 additions:** `docs/verification.md` §10 records the final-tree
+  checks (matvec/graph parity, parity gate, prompt-snapshot smoke, 8K needle in
+  326.8 s, 16/16 real-CPU server tests) run under heavy unrelated external
+  CPU load; quiet-condition throughput numbers above are historical and were
+  not re-benchmarked in that loaded window.
 
 **Verification gates** (from `docs/benchmarks.json`):
 
@@ -479,17 +543,20 @@ CPU math is strict (max diff ~1e-6; attention/projections ≤ 4.65e-6, MoE
 ≤ 6.6e-7, head ≤ 4.1e-6). End-to-end single-token top-8 token IDs match, with
 logits differing by ≤ ~2e-3 from fp32 accumulation order.
 
-Full-graph `test_graph` steps (`docs/benchmarks.json`):
+Full-graph `test_graph` steps on the final v0.3.0 tree
+(`docs/verification.md` §10):
 
 | Step token | Max logit diff | Cosine | Top-1 equal |
 |---:|---:|---:|:---:|
-| 0 | 1.349 | 0.9995108 | yes |
-| 9707 | 2.172 | 0.9987567 | yes |
-| 13 | 1.737 | 0.9994454 | yes |
+| 0 | 1.347 | 0.9995112 | yes |
+| 9707 | 2.175 | 0.9987552 | yes |
+| 13 | 1.737 | 0.9994455 | yes |
 
-Parity fixtures (`tests/test_parity.py`): `prompt_2plus2` — greedy tokens
-identical, max diff 3.031, cosine 0.9938741; `embedding_tiers` — greedy tokens
-identical, max diff 3.733, cosine 0.99746551.
+Parity fixtures (`tests/test_parity.py`, final tree): `prompt_2plus2` — greedy
+tokens identical, max diff 3.045, cosine 0.99384232; `embedding_tiers` —
+greedy tokens identical, max diff 3.609, cosine 0.99726943. Slight variation
+from earlier reports comes from NEON/FMA accumulation order on the CPU
+reference; both stay well inside the parity gate.
 
 With `N2_KV_MODE=fp16` (or `--kv-mode fp16` / `NEUTRINO_KV_MODE=fp16`) the
 graph's global KV returns to fp16 for A/B comparison: max logit diff
@@ -510,7 +577,10 @@ real-weight tests concurrently with another model process.
 ```bash
 # Build-time / CPU-only checks (no weights, no GPU)
 ./build/test_kernels
+./scripts/validate_shaders.sh
 .venv/bin/python tests/test_frontend.py
+.venv/bin/python tests/test_harness.py
+./scripts/deep_test.sh                                        # 394 offline checks
 NEUTRINO_SKIP_SLOW=1 .venv/bin/python tests/test_server.py   # fast suite, ~4 s
 
 # Real-weight GPU checks (healthy Aurora GPU; one model process at a time)
@@ -519,7 +589,7 @@ NEUTRINO_SKIP_SLOW=1 .venv/bin/python tests/test_server.py   # fast suite, ~4 s
 ./build/bench_graph 131072 0 1 131070               # KV, RSS, position-stepped decode
 .venv/bin/python tests/test_parity.py               # CPU vs Vulkan fixed fixtures
 
-# Real CPU generation tests (~160 s total)
+# Real CPU generation tests (~75 s quiet; slower under CPU load)
 .venv/bin/python tests/test_server.py               # 16 tests incl. non-stream + live SSE
 
 # Real 8K needle, full prefill + generation
@@ -530,11 +600,15 @@ RUN_VULKAN=1 ./scripts/verify_all.sh                # adds real-weight GPU suite
 RUN_FULL=1   ./scripts/verify_all.sh                # adds slow real CPU generation tests
 ```
 
-`scripts/verify_all.sh` builds, runs synthetic kernels, frontend tests, fuzz/
-error-handling tests, the fast fake-engine harness (`tests/test_harness.py`
-if present), and fast server tests, then validates weights if present; with
-`RUN_VULKAN=1` it runs real-weight kernel and graph parity plus graph
-benchmarks; with `RUN_FULL=1` it runs the slow real generation server suite.
+`scripts/verify_all.sh` builds, runs synthetic kernels, frontend tests,
+fuzz/error-handling tests, the fast fake-engine harness
+(`tests/test_harness.py`), the 394-check offline suite
+(`scripts/deep_test.sh`), and fast server tests, then validates weights if
+present; with `RUN_VULKAN=1` it runs real-weight kernel and graph parity plus
+graph benchmarks; with `RUN_FULL=1` it runs the slow real generation server
+suite. `.github/workflows/ci.yml` runs the offline shader validation, build,
+fast tests and deep suite on both `ubuntu-latest` (x86_64) and
+`ubuntu-24.04-arm` (aarch64).
 `./build/test_vulkan` and `./build/test_graph` check parity on real weights;
 `tests/test_vulkan.cpp` reports max diffs around 1e-6 and cosine 1.000000 on
 the matvec checks, while `tests/test_graph.cpp` checks the compressed-KV
@@ -566,16 +640,18 @@ The 8K needle run and the final post-reboot verification are in
 | `src/main_cpu.cpp` | Native CLI (`build/neutrino_cpu`) for token/logit/benchmark debugging without Python |
 | `tools/neutrino.py` | CLI (`chat`, `bench`, `serve`), tokenizer/chat template, sampler, streaming parser, tool parsing, OpenAI HTTP server, config/auth/metrics |
 | `tools/inspect_weights.py` | Manifest/tensor validation utility |
-| `tests/test_kernels.cpp` | Synthetic kernel tests (FWHT, RMSNorm, block AttnRes, NF4 reference, hybrid codes) |
+| `tests/test_kernels.cpp` | Synthetic kernel tests (FWHT, RMSNorm, block AttnRes, NF4/NF5/NF3 references, hybrid codes) |
 | `tests/test_vulkan.cpp`, `tests/test_graph.cpp`, `tests/bench_graph.cpp` | Real-weight matvec parity, full-graph parity, and KV/RSS/position-stepped decode benchmark |
 | `tests/test_frontend.py`, `tests/test_fuzz.py`, `tests/test_security.py`, `tests/test_harness.py`, `tests/test_deep.py`, `tests/fake_weights.py` | Tokenizer/chat-template/parser tests; error-handling fuzz tests; input-hardening/security tests; offline self-contained fake-engine server/CLI swarm harness; deep offline regression suite (394 checks incl. fake weights loader) |
 | `tests/test_server.py`, `tests/test_parity.py` | HTTP API/auth/SSE/queue/cancel/metrics tests; CPU vs Vulkan fixture parity |
 | `tests/parity_runner.py` | Runs a fixed token fixture on one backend and dumps logits |
 | `scripts/` | `download_weights.sh`, `install_local.sh`, `verify_all.sh`, `swarm_test.sh`, `deep_test.sh`, `validate_shaders.sh`, `bench_contexts.sh`, `needle_test.py`, `neutrino.service` |
 | `Makefile` | Optional convenience targets: `make build`, `install`, `download`, `test`, `test-gpu`, `test-full`, `bench`, `bench-contexts`, `needle`, `clean` |
+| `assets/brand/` | Original MIT-licensed repository banner (`banner.svg`) |
+| `.github/` | CI workflow (x86_64 + ARM64), issue forms, PR template, Dependabot |
 | `assets/tokenizer/` | Bundled model assets (200,058-token `tokenizer.json` unchanged; `chat_template.jinja` and `config.json` modified — see [`NOTICE`](NOTICE)) |
 | `models/neutrino-2-mac.weights` | Real weights (gitignored; user-supplied) |
-| `docs/` | [`spec.md`](docs/spec.md), [`architecture.md`](docs/architecture.md), [`api.md`](docs/api.md), [`compressed_kv.md`](docs/compressed_kv.md), [`draft_head.md`](docs/draft_head.md), [`benchmarks.json`](docs/benchmarks.json), [`verification.md`](docs/verification.md), [`troubleshooting.md`](docs/troubleshooting.md) |
+| `docs/` | Documentation index [`docs/README.md`](docs/README.md): spec, architecture, API, compressed KV, draft head, benchmarks, verification, troubleshooting |
 
 ## Troubleshooting
 
@@ -619,10 +695,11 @@ symptoms, error strings, and fixes.
   [`docs/compressed_kv.md`](docs/compressed_kv.md); a separate `k3v2` mode is
   not exposed. `N2_KV_MODE=fp16` / `--kv-mode fp16` is available for A/B
   quality comparison, not for 131K on 14 GiB.
-- **Long-context evidence is position-stepped kernel checks plus one real 8K
+- **Long-context evidence is position-stepped kernel checks plus a real 8K
   needle run.** A full 16K/32K/65K/131K prefill followed by 256 generated
   tokens was not run end-to-end (full long-context prefill is slow); the 8K
-  needle run is a full real prefill + generation.
+  needle run (final tree: exact `739184`, 326.8 s) is a full real prefill +
+  generation.
 - **Prefill is sequential** (no batched/GEMM prefill frame), so prefill and
   decode throughput are close (~25.1–25.5 prefill / ~26.9 tok/s short decode).
 - **`/v1/responses` is non-streaming only** (`stream: true` returns 501
@@ -640,7 +717,24 @@ symptoms, error strings, and fixes.
   [`docs/troubleshooting.md`](docs/troubleshooting.md) if Vulkan reports a lost
   device.
 - **Memory:** only one model process at a time on this 14 GiB machine; peak
-  RSS is ~8.3–8.5 GiB at 32K–131K contexts.
+  RSS is ~7.6–9.4 GiB across 16K–131K contexts (plus ~184 MiB when the
+  prompt-state snapshot is populated).
+
+## Documentation map
+
+| Document | What you'll find |
+|---|---|
+| [`docs/architecture.md`](docs/architecture.md) | Dataflow, fused stages, KV layout, prompt-state snapshot, shaders, C ABI, streaming pipeline |
+| [`docs/api.md`](docs/api.md) | OpenAI-compatible endpoints, request/response fields, errors, auth/CORS, streaming details |
+| [`docs/spec.md`](docs/spec.md) | `FV51MAC1` container, model geometry, compute/math specification |
+| [`docs/compressed_kv.md`](docs/compressed_kv.md) | Simplified K4/V2 runtime format vs Fermion `k4v2`/`k3v2` reference |
+| [`docs/draft_head.md`](docs/draft_head.md) | `Neutrino-2-Draft` (`FEAG3M01`/`FEAG3M02`) notes — not implemented |
+| [`docs/verification.md`](docs/verification.md) | Captured evidence: parity, benchmarks, 8K needle, review rounds, snapshot tests |
+| [`docs/benchmarks.json`](docs/benchmarks.json) | Canonical machine-readable performance/quality/gate data |
+| [`docs/troubleshooting.md`](docs/troubleshooting.md) | Common failures, GPU/driver recovery, config and OOM advice |
+| [`docs/README.md`](docs/README.md) | Short index of all documentation |
+| [`CONTRIBUTING.md`](CONTRIBUTING.md) · [`SECURITY.md`](SECURITY.md) · [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md) | How to contribute, report vulnerabilities privately, and community expectations |
+| [`CHANGELOG.md`](CHANGELOG.md) · [`NOTICE`](NOTICE) · [`MODEL_LICENSE.md`](MODEL_LICENSE.md) | Release history, third-party attribution, Fermion model license |
 
 ## License and attribution
 
@@ -662,12 +756,13 @@ symptoms, error strings, and fixes.
   and `library_name`. Changes are also listed in [`NOTICE`](NOTICE).
 - Neutrino-2 derives from Thinking Machines Lab's **Inkling-2-Mini**
   (Apache-2.0; copy in [`third_party/Apache-2.0.txt`](third_party/Apache-2.0.txt)).
+- **Repository branding** (`assets/brand/banner.svg`) is original artwork
+  released under the same MIT license as the source code.
 - This project is an independent Linux runtime and is **not affiliated with or
   endorsed by Fermion Research**. See [`NOTICE`](NOTICE) for the upstream
   notice and details.
 
-Related docs: [Architecture](docs/architecture.md) ·
-[API reference](docs/api.md) · [Troubleshooting](docs/troubleshooting.md) ·
-[Verification log](docs/verification.md) · [Benchmarks JSON](docs/benchmarks.json) ·
-[Format & compute spec](docs/spec.md) · [Contributing](CONTRIBUTING.md) ·
-[Changelog](CHANGELOG.md)
+<p align="center">
+  <sub>Built for Linux aarch64 + Vulkan Aurora · Powered by Neutrino, Fermion Research</sub><br>
+  <sub>Independent project — not affiliated with or endorsed by Fermion Research.</sub>
+</p>

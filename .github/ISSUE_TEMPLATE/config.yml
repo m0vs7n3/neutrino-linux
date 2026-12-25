@@ -1,0 +1,11 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Troubleshooting guide
+    url: https://github.com/m0vs7n3/neutrino-linux/blob/master/docs/troubleshooting.md
+    about: Check common weights, Vulkan/Aurora, memory, config and Python issues first.
+  - name: Security policy
+    url: https://github.com/m0vs7n3/neutrino-linux/security/policy
+    about: Please report vulnerabilities privately using GitHub Security Advisories.
+  - name: Model license and NOTICE
+    url: https://github.com/m0vs7n3/neutrino-linux/blob/master/NOTICE
+    about: Weights and bundled tokenizer assets are under the Fermion Community License 1.1, not MIT.

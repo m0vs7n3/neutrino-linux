@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased — repository polish
+
+- Added an original MIT-licensed SVG hero banner (`assets/brand/banner.svg`),
+  CI/release/platform/Vulkan/Python/license badges, a quickstart TL;DR,
+  in-page navigation, Mermaid architecture diagram and documentation map.
+- Refreshed README to v0.3.0: prompt-state cache, NEON kernels, final-tree
+  parity/needle numbers (8K needle 326.8 s), SSE usage placement, memory and
+  verification details; fixed stale v0.2.0/SSE/parity text.
+- Added community/health files: `SECURITY.md`, `CODE_OF_CONDUCT.md`,
+  `CITATION.cff`, issue forms, PR template, Dependabot, `.editorconfig`,
+  `.gitattributes`, and `docs/README.md`.
+- Polished CI: least-privilege permissions, concurrency cancellation,
+  `workflow_dispatch`, timeouts, named matrix jobs and test-report artifacts.
+
 ## 0.3.0 — 2026-12-25
 
 ### Swarm review round 2

@@ -1,0 +1,23 @@
+cff-version: 1.2.0
+message: "If you use neutrino-linux in research or derived work, please cite this repository and the upstream Neutrino-2 model card. Cite the model weights to Fermion Research under their own license."
+type: software
+title: "neutrino-linux"
+abstract: "Native Linux/aarch64 + Vulkan Aurora runtime for the real FermionResearch/Neutrino-2 FV51MAC1 checkpoint, with a CPU NEON fallback and an OpenAI-compatible server."
+authors:
+  - name: "m0vs7n3"
+version: 0.3.0
+date-released: 2026-12-25
+license: MIT
+repository-code: "https://github.com/m0vs7n3/neutrino-linux"
+url: "https://github.com/m0vs7n3/neutrino-linux"
+keywords:
+  - neutrino-2
+  - llm-inference
+  - vulkan
+  - aurora
+  - linux
+  - aarch64
+  - apple-silicon
+  - mixture-of-experts
+  - quantization
+  - openai-api

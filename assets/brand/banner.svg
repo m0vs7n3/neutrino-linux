@@ -1,0 +1,88 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="480" viewBox="0 0 1600 480" fill="none" role="img" aria-label="neutrino-linux — real Neutrino-2 inference, native on Linux">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1600" y2="480" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#060b14"/>
+      <stop offset="0.55" stop-color="#0a1424"/>
+      <stop offset="1" stop-color="#101126"/>
+    </linearGradient>
+    <radialGradient id="glow-cyan" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(240 110) rotate(35) scale(430 320)">
+      <stop stop-color="#22d3ee" stop-opacity="0.24"/>
+      <stop offset="1" stop-color="#22d3ee" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glow-violet" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(1380 420) rotate(-35) scale(500 360)">
+      <stop stop-color="#a78bfa" stop-opacity="0.22"/>
+      <stop offset="1" stop-color="#a78bfa" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="orbit" x1="90" y1="160" x2="280" y2="330" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#67e8f9"/>
+      <stop offset="0.5" stop-color="#818cf8"/>
+      <stop offset="1" stop-color="#c084fc"/>
+    </linearGradient>
+    <linearGradient id="title" x1="360" y1="130" x2="860" y2="270" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#c7d2fe"/>
+    </linearGradient>
+    <filter id="soft" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur stdDeviation="12"/>
+    </filter>
+    <filter id="soft-sm" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur stdDeviation="4"/>
+    </filter>
+    <pattern id="grid" width="48" height="48" patternUnits="userSpaceOnUse">
+      <path d="M48 0H0V48" stroke="#93c5fd" stroke-opacity="0.055"/>
+    </pattern>
+  </defs>
+
+  <rect width="1600" height="480" rx="28" fill="url(#bg)"/>
+  <rect x="1" y="1" width="1598" height="478" rx="27" stroke="#93c5fd" stroke-opacity="0.14"/>
+  <rect width="1600" height="480" rx="28" fill="url(#grid)"/>
+  <rect width="1600" height="480" rx="28" fill="url(#glow-cyan)"/>
+  <rect width="1600" height="480" rx="28" fill="url(#glow-violet)"/>
+
+  <!-- Neutrino mark: a particle and its oscillating orbits -->
+  <g transform="translate(188 240)">
+    <circle r="112" fill="#0ea5e9" fill-opacity="0.05"/>
+    <circle r="112" stroke="#67e8f9" stroke-opacity="0.16"/>
+    <circle r="74" stroke="#a5b4fc" stroke-opacity="0.22"/>
+    <g transform="rotate(-24)">
+      <ellipse rx="126" ry="38" stroke="url(#orbit)" stroke-width="2.2" stroke-opacity="0.9"/>
+    </g>
+    <g transform="rotate(28)">
+      <ellipse rx="118" ry="32" stroke="#c4b5fd" stroke-width="1.6" stroke-opacity="0.55"/>
+    </g>
+    <g transform="rotate(76)">
+      <ellipse rx="104" ry="24" stroke="#67e8f9" stroke-width="1.2" stroke-opacity="0.32"/>
+    </g>
+    <circle r="26" fill="#67e8f9" fill-opacity="0.28" filter="url(#soft)"/>
+    <circle r="12" fill="#e0f2fe"/>
+    <circle cx="91" cy="-45" r="4.5" fill="#67e8f9"/>
+    <circle cx="91" cy="-45" r="13" fill="#67e8f9" fill-opacity="0.3" filter="url(#soft-sm)"/>
+    <circle cx="-106" cy="34" r="3.5" fill="#c4b5fd"/>
+    <circle cx="-106" cy="34" r="11" fill="#c4b5fd" fill-opacity="0.28" filter="url(#soft-sm)"/>
+    <circle cx="70" cy="54" r="2.8" fill="#a5b4fc" fill-opacity="0.85"/>
+  </g>
+
+  <!-- Wordmark -->
+  <g font-family="DejaVu Sans, Liberation Sans, Arial, sans-serif">
+    <rect x="350" y="92" width="359" height="34" rx="17" fill="#67e8f9" fill-opacity="0.07" stroke="#67e8f9" stroke-opacity="0.28"/>
+    <text x="368" y="115" font-family="DejaVu Sans Mono, Liberation Mono, monospace" font-size="13" font-weight="700" letter-spacing="2.4" fill="#a5f3fc">LINUX · AARCH64 · VULKAN AURORA</text>
+    <text x="348" y="236" font-size="92" font-weight="700" letter-spacing="-3.5" fill="url(#title)">neutrino<tspan fill="#67e8f9">-linux</tspan></text>
+    <text x="352" y="296" font-size="30" fill="#e2e8f0">Real Neutrino-2 inference, native on Linux.</text>
+    <text x="352" y="342" font-family="DejaVu Sans Mono, Liberation Mono, monospace" font-size="17" fill="#8fa6c4">FV51MAC1 · 48-pass MoE graph · compressed KV · OpenAI-compatible API</text>
+  </g>
+
+  <!-- Bottom chips -->
+  <g font-family="DejaVu Sans Mono, Liberation Mono, monospace" font-size="12" font-weight="700" letter-spacing="0.6">
+    <rect x="352" y="392" width="104" height="30" rx="15" fill="#ffffff" fill-opacity="0.04" stroke="#93c5fd" stroke-opacity="0.18"/>
+    <text x="374" y="412" fill="#cbd5e1">v0.3.0</text>
+    <rect x="470" y="392" width="164" height="30" rx="15" fill="#ffffff" fill-opacity="0.04" stroke="#93c5fd" stroke-opacity="0.18"/>
+    <text x="488" y="412" fill="#cbd5e1">NO MACOS · NO FEX</text>
+    <rect x="648" y="392" width="182" height="30" rx="15" fill="#ffffff" fill-opacity="0.04" stroke="#93c5fd" stroke-opacity="0.18"/>
+    <text x="664" y="412" fill="#cbd5e1">REAL WEIGHTS ONLY</text>
+  </g>
+
+  <!-- Corner accent -->
+  <path d="M0 480 L28 452" stroke="#67e8f9" stroke-opacity="0.0"/>
+  <circle cx="1542" cy="58" r="5" fill="#67e8f9" fill-opacity="0.8"/>
+  <circle cx="1542" cy="58" r="16" fill="#67e8f9" fill-opacity="0.18" filter="url(#soft-sm)"/>
+</svg>

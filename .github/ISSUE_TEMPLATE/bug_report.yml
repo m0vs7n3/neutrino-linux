@@ -1,0 +1,83 @@
+name: Bug report
+description: Report a reproducible crash, wrong result, server error or build failure.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for helping improve neutrino-linux. Please reproduce on the latest `master` or release if possible, and **do not include API keys, private prompts or full weight files**.
+
+        For security vulnerabilities, use the [Security policy](https://github.com/m0vs7n3/neutrino-linux/security/policy) instead of a public issue.
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: One or two sentences describing what went wrong.
+      placeholder: "e.g. `neutrino serve` returns 500 on a second turn after thinking output"
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Reproduction steps
+      description: Exact commands, request body/payload, and steps. Mention whether weights were real or synthetic.
+      placeholder: |
+        1. `./scripts/install_local.sh`
+        2. `neutrino serve --backend vulkan --ctx 8192`
+        3. `curl ...`
+        4. Observe ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected vs actual behavior
+      description: What you expected, and what happened instead (include trimmed output/errors).
+    validations:
+      required: true
+  - type: dropdown
+    id: backend
+    attributes:
+      label: Backend
+      options:
+        - auto
+        - vulkan
+        - cpu
+        - build/test only (no weights)
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version / commit
+      description: Output of `neutrino --version` or the commit hash.
+      placeholder: "v0.3.0 / afe1415"
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: OS/architecture, compiler, CMake/Ninja, Python version, GPU/driver (e.g. Apple M5 + Mesa Vulkan Aurora), and context length.
+      placeholder: "Arch Linux ARM, g++ 16.1.1, Python 3.13, Apple M5 + Aurora, --ctx 8192"
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs / dmesg
+      description: Server stderr/log output, `dmesg | tail -50` for GPU/driver faults, and `sha256sum` of weights if relevant.
+      render: shell
+    validations:
+      required: false
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: Checklist
+      options:
+        - label: I reproduced this on the latest `master` or latest release (if possible).
+          required: false
+        - label: I removed API keys, private prompts and other secrets from this report.
+          required: true
+        - label: I am running at most one model process at a time on a memory-constrained machine.
+          required: false

@@ -1,0 +1,41 @@
+name: Feature or improvement
+description: Suggest a feature, compatibility improvement, performance change or documentation fix.
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem / use case
+      description: What are you trying to do, and what is missing or awkward today?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: What would you like to see? Include example API/CLI usage or behavior if useful.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Existing workarounds, related projects, or why simpler options are insufficient.
+    validations:
+      required: false
+  - type: textarea
+    id: constraints
+    attributes:
+      label: Constraints and verification
+      description: How could this be verified without real weights or on a single GPU? Note any honest limitations (e.g. exact Fermion `k4v2` bitstream, speculative decoding gates).
+    validations:
+      required: false
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: Checklist
+      options:
+        - label: I searched existing issues and documentation first.
+          required: true
+        - label: This request respects the Fermion model license and does not ask to redistribute weights.
+          required: false
