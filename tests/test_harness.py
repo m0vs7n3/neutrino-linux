@@ -17,7 +17,7 @@ Real-model / heavy suites are opt-in:
   --needle        run scripts/needle_test.py
   --full          all of the above
 
-Default JSON report: docs/test-report.json (override with --json PATH).
+Default JSON report: build/test-report.json (override with --json PATH).
 Exit status is nonzero if any requested/required suite fails.
 """
 from __future__ import annotations
@@ -43,7 +43,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 TOOLS = ROOT / "tools"
 SCRIPTS = ROOT / "scripts"
-REPORT_DEFAULT = ROOT / "docs" / "test-report.json"
+REPORT_DEFAULT = ROOT / "build" / "test-report.json"
 
 
 def _reexec_with_venv_if_needed() -> None:
@@ -995,7 +995,7 @@ def _suite_http_body(s: Suite) -> None:
                 body and body.get("status") == "ok" and body.get("model") == "neutrino-2"
                 and body.get("backend") == "cpu" and body.get("context_window") == 128
                 and body.get("version") == nv.VERSION
-                and "x-request-id" in rh and rh.get("access-control-allow-origin") == "*",
+                and "x-request-id" in rh and "access-control-allow-origin" not in rh,
                 body)
         status, _, body, _ = json_request(port, "GET", "/v1/health")
         s.check("GET /v1/health 200", status == 200 and body and body.get("status") == "ok")
@@ -1022,7 +1022,7 @@ def _suite_http_body(s: Suite) -> None:
         status, rh, raw = http_request(port, "OPTIONS", "/v1/chat/completions")
         s.check("OPTIONS CORS 204",
                 status == 204 and raw == b""
-                and rh.get("access-control-allow-origin") == "*"
+                and "access-control-allow-origin" not in rh
                 and "Authorization" in rh.get("access-control-allow-headers", "")
                 and "POST" in rh.get("access-control-allow-methods", ""), rh)
 

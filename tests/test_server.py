@@ -201,7 +201,7 @@ class FirstServerTests(unittest.TestCase):
         self.assertEqual(body["context_window"], 128)
         self.assertEqual(body["version"], "0.2.0")
         self.assertIn("x-request-id", rh)
-        self.assertEqual(rh.get("access-control-allow-origin"), "*")
+        self.assertNotIn("access-control-allow-origin", rh)
 
         status, _, body, _ = json_request(self.port, "GET", "/v1/health")
         self.assertEqual(status, 200)
@@ -394,7 +394,7 @@ class FirstServerTests(unittest.TestCase):
         status, rh, data = request(self.port, "OPTIONS", "/v1/chat/completions")
         self.assertEqual(status, 204)
         self.assertEqual(data, b"")
-        self.assertEqual(rh.get("access-control-allow-origin"), "*")
+        self.assertNotIn("access-control-allow-origin", rh)
         self.assertIn("Authorization", rh.get("access-control-allow-headers", ""))
 
     @unittest.skipIf(SKIP_SLOW, "NEUTRINO_SKIP_SLOW=1")
@@ -459,8 +459,10 @@ class FirstServerTests(unittest.TestCase):
         conn.close()
 
         self.assertTrue(raw_lines, "no SSE lines received")
-        self.assertTrue(all(line.startswith("data: ") for line in raw_lines), raw_lines)
-        data = [line[len("data: "):] for line in raw_lines]
+        # SSE comments (": keep-alive") are allowed between events.
+        self.assertTrue(all(line.startswith("data: ") or line.startswith(": ") for line in raw_lines),
+                        raw_lines)
+        data = [line[len("data: "):] for line in raw_lines if line.startswith("data: ")]
         self.assertEqual(data[-1], "[DONE]")
         chunks = [json.loads(x) for x in data[:-1]]
         self.assertGreaterEqual(len(chunks), 3)

@@ -383,7 +383,16 @@ struct VulkanBackend::Impl {
     return true;
   }
 
+  // Makes shader writes visible to the CPU. Waiting for the fence alone does not do that.
+  static void host_barrier(VkCommandBuffer cb) {
+    const VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr, VK_ACCESS_SHADER_WRITE_BIT,
+                             VK_ACCESS_HOST_READ_BIT};
+    vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &mb, 0,
+                         nullptr, 0, nullptr);
+  }
+
   bool end_batch(std::string& err) {
+    host_barrier(cmd);
     if (vkEndCommandBuffer(cmd) != VK_SUCCESS) {
       err = "vkEndCommandBuffer failed";
       return false;
@@ -407,7 +416,7 @@ struct VulkanBackend::Impl {
     return true;
   }
 
-  bool init(const FV51Weights& w, std::string& err, uint64_t& out_weight_bytes) {
+  bool init(const FV51Weights& w, std::string& err, uint64_t& out_weight_bytes, bool allow_software) {
       VkApplicationInfo ai{VK_STRUCTURE_TYPE_APPLICATION_INFO};
     ai.pApplicationName = "neutrino-linux";
     ai.pEngineName = "neutrino-linux";
@@ -426,17 +435,26 @@ struct VulkanBackend::Impl {
     }
     std::vector<VkPhysicalDevice> pds(ndev);
     vkEnumeratePhysicalDevices(instance, &ndev, pds.data());
-    phys = pds[0];
+    // Integrated first, then discrete, then anything else, a software driver last.
+    int best = 4;
+    VkPhysicalDeviceProperties props{};
     for (auto pd : pds) {
       VkPhysicalDeviceProperties p;
       vkGetPhysicalDeviceProperties(pd, &p);
-      if (p.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU) {
+      const int rank = p.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ? 0
+                       : p.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU ? 1
+                       : p.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU          ? 3
+                                                                              : 2;
+      if (rank < best) {
+        best = rank;
         phys = pd;
-        break;
+        props = p;
       }
     }
-    VkPhysicalDeviceProperties props;
-    vkGetPhysicalDeviceProperties(phys, &props);
+    if (best == 3 && !allow_software) {
+      err = std::string("only a software Vulkan driver was found: ") + props.deviceName;
+      return false;
+    }
     dev_name = props.deviceName;
     max_storage_range = props.limits.maxStorageBufferRange;
     VkPhysicalDeviceMaintenance3Properties m3{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_3_PROPERTIES};
@@ -1485,6 +1503,7 @@ struct VulkanBackend::Impl {
         barrier();
       }
 
+      host_barrier(im->cmd);
       if (vkEndCommandBuffer(im->cmd) != VK_SUCCESS) { err = "vkEndCommandBuffer failed"; return false; }
       VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
       si.commandBufferCount = 1;
@@ -1652,11 +1671,11 @@ const VulkanBackend::GpuSpan* VulkanBackend::span_of(const void* host_ptr, std::
   return &it->second;
 }
 
-bool VulkanBackend::init(const FV51Weights& w, std::string& err) {
+bool VulkanBackend::init(const FV51Weights& w, std::string& err, bool allow_software) {
   shutdown();
   impl_ = new Impl();
   uint64_t wb = 0;
-  if (!impl_->init(w, err, wb)) {
+  if (!impl_->init(w, err, wb, allow_software)) {
     shutdown();
     return false;
   }

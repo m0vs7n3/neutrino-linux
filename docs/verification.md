@@ -466,7 +466,7 @@ superseded by the valid-position numbers above.
 ### 8.2 Swarm harness / tests
 
 ```text
-$ ./scripts/swarm_test.sh --json docs/test-report.json
+$ ./scripts/swarm_test.sh --json build/test-report.json
 unit_kernels   PASS   all passed
 unit_frontend  PASS   frontend tests passed
 unit_fuzz      PASS   fuzz tests passed
@@ -510,3 +510,29 @@ After all hardening/shader-race fixes, `scripts/needle_test.py --backend vulkan
 ```
 (482.7 s included heavy unrelated CPU load from a headless SwiftShader browser;
 the answer was exact.)
+
+## 9. External review handoff fixes (21 items)
+
+An independent review of commit `ce50348` (`neutrino-linux-handoff.zip`) reported
+21 items. The tested `trial-fixes.patch` was applied on branch
+`review/handoff-fixes` plus two follow-ups (SSE keep-alive comments accepted by
+`tests/test_server.py`; shader validation and ARM CI matrix).
+
+```text
+$ .venv/bin/python ../neutrino-linux-handoff/check.py .
+...
+20 PASS, 1 SKIP (item 4 requires Mesa lavapipe which is not installed here)
+0 open
+```
+
+Fast tests all pass (`test_kernels`, `test_frontend`, `test_fuzz`,
+`test_security`, `tests/test_harness.py`: 6 passed / 0 failed / 3 skipped) and
+the full real-CPU server test suite passes: 16 tests in 75.1 s. `spirv-val`
+passes for all shaders (`scripts/validate_shaders.sh`).
+
+Per the review's instructions, real-GPU tests were not re-run on the patched
+build yet; the GPU-related items (4, 6, 7, 18) need a short check on the real
+Aurora device by the owner. Default reply limit remains 1024 (owner question 1
+deferred); CORS default is now off and the server exits on engine failure
+(owner questions 2–3 applied per trial patch). Licence/NOTICE texts were not
+changed (owner question 4 still open).

@@ -45,7 +45,8 @@ Global / common options (also available on each subcommand):
 | `--max-tokens N` | `1024` | Default `max_tokens` when a client omits it |
 | `--api-key KEY` | none (env `NEUTRINO_API_KEY`) | Require `Authorization: Bearer KEY`; `--api-key ""` disables |
 | `--queue-timeout SECONDS` | `120` | Max wait for the single generation slot; `0` means fail immediately if busy |
-| `--cors-origin ORIGIN` | `*` | `Access-Control-Allow-Origin` value |
+| `--cors-origin ORIGIN` | none | Web origin that may use the server from a browser, or `*` |
+| `--allowed-host NAME` | none | Host name clients may use besides `localhost` and IP addresses; repeatable |
 | `--log-json` | off | One JSON object per request line on stderr |
 | `--max-body-bytes N` | `33554432` (32 MiB) | Request body limit, returns HTTP 413 above it |
 | `--max-new-ceiling N` | none | Optional cap on requested `max_tokens` / `max_completion_tokens` / `max_output_tokens` (clamped) |
@@ -69,7 +70,7 @@ effort = "medium"         # none|minimal|low|medium|high|xhigh|max
 max_tokens = 1024
 api_key = ""              # empty/absent disables auth
 queue_timeout = 120.0
-# optional extras: cors_origin, max_body_bytes, max_new_ceiling, client_timeout,
+# optional extras: cors_origin, allowed_hosts, max_body_bytes, max_new_ceiling, client_timeout,
 # max_request_threads, weights, lib
 ```
 
@@ -294,16 +295,18 @@ neutrino_uptime_seconds 12.3
   cancelled, the serving loop stops, the engine lock is drained, and the
   engine/weights are closed. The server never touches ports 8080/8090.
 - Engine errors return 500 for non-streaming requests (or an SSE error event
-  then `[DONE]` mid-stream); the model stays loaded and the next request works.
+  then `[DONE]` mid-stream). `/health` then answers 503 and the server exits
+  with code 1, so that systemd starts a fresh process.
 
 ## API key auth and CORS
 
 If `--api-key` / `NEUTRINO_API_KEY` / config `api_key` is non-empty, all
 `/v1/*` endpoints except `/health` and `/v1/health` (and `/metrics`) require
 `Authorization: Bearer KEY` (or `X-API-Key: KEY`). Missing/invalid keys return
-401 JSON. Preflight `OPTIONS` is unauthenticated. CORS sends
-`Access-Control-Allow-Origin` from `--cors-origin` (default `*`) on every
-response, including SSE and errors.
+401 JSON. Preflight `OPTIONS` is unauthenticated. Requests with a foreign
+`Origin` or an unknown `Host` name get 403. With `--cors-origin`, that origin is
+accepted and sent back as `Access-Control-Allow-Origin` on every response,
+including SSE and errors.
 
 ## systemd user unit
 

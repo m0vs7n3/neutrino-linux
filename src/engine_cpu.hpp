@@ -25,7 +25,13 @@ class EngineCPU {
 
   // Optional Vulkan backend acceleration for the large matvecs. Pointer must
   // outlive the engine.
-  void set_vulkan(VulkanBackend* vk) { vk_ = vk; }
+  // With require_graph, init() fails when the full GPU graph cannot start.
+  void set_vulkan(VulkanBackend* vk, bool require_graph = false) {
+    vk_ = vk;
+    require_graph_ = require_graph;
+  }
+  // Why the full GPU graph is not used (empty when it is, or without Vulkan).
+  const std::string& graph_error() const { return graph_error_; }
   VulkanBackend* vulkan() const { return vk_; }
 
   uint32_t pos() const { return pos_; }
@@ -52,6 +58,8 @@ class EngineCPU {
   const FV51Weights* w_ = nullptr;
   VulkanBackend* vk_ = nullptr;
   bool graph_ = false;
+  bool require_graph_ = false;
+  std::string graph_error_;
   uint32_t max_seq_ = 0;
   uint32_t pos_ = 0;
   uint32_t n_blocks_ = 0;

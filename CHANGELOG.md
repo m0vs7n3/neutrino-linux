@@ -1,5 +1,30 @@
 # Changelog
 
+## Unreleased (external review fixes, items 1-21)
+
+Applied the tested fixes from the independent review handoff (commit `ce50348`):
+- Answer room in default thinking budget; SSE keep-alive comments during long
+  prefill; `/v1/completions` stops immediately at `stop` strings; repetition
+  guard reports `finish_reason: length`; NaN logits raise an error.
+- Request-smuggling fix for unread bodies; strict Host/Origin checks (foreign
+  Origin/Host get 403); CORS is off by default (`--cors-origin` to enable;
+  `--allowed-host` for extra hostnames); bounded threads close idle connections
+  first; graceful stop closes idle keep-alive connections.
+- `/health` reports 503 and the server exits 1 after an engine failure so
+  systemd restarts it; `/v1/responses` accepts function_call /
+  function_call_output / reasoning items; `null` request fields treated as unset;
+  unsupported `logprobs`/`response_format` refused with 400.
+- Control markers in user/tool text are shielded from tokenization; prompt cache
+  reuse across turns (cached_tokens stats); `neutrino_cpu` attaches Vulkan before
+  `EngineCPU::init`; `--backend vulkan` fails hard if the GPU graph cannot start
+  and `auto` explains the slow-path fallback; software Vulkan drivers refused in
+  `auto`; final shader writes have host-read barrier.
+- Weights loader validates model shape, tensor sizes, expert table, bounds and
+  JSON nesting; safe install (atomic `install -m755`); checksum verified before
+  download renamed; harness report writes to `build/test-report.json`.
+- CI validates shaders with `spirv-val` and runs on `ubuntu-latest` and
+  `ubuntu-24.04-arm`.
+
 ## 0.2.0 — 2026-12-25
 
 ### Added / changed
@@ -11,9 +36,10 @@
   centroids and fp16 scales (980 MiB total KV at 131K context); local passes
   keep an fp16 1152-slot ring. `N2_KV_MODE=fp16` / `--kv-mode fp16` available
   for A/B quality comparison.
-- Measured performance (Vulkan, Apple M5, Aurora): 25.46 tok/s prefill on a
-  1019-token prompt; 26.69 tok/s short decode; 18.4 tok/s at 32K position,
-  14.7 tok/s at 65K, 10.55 tok/s at 131K; peak RSS 8.3–8.5 GiB for 32K–131K.
+- Measured performance (Vulkan, Apple M5, Aurora): 25.1–25.5 tok/s prefill on a
+  1019-token prompt; ~26.9 tok/s short decode; 19.8–20.3 / 16.6–17.7 /
+  13.9–14.0 / 10.0–10.3 tok/s at 16K / 32K / 65K / 131K positions; peak RSS
+  below 10 GiB through 131K (see `docs/benchmarks.json`).
 - Real 8K needle test (`scripts/needle_test.py`): 8016-token prompt recalls the
   buried identifier exactly.
 - Production OpenAI-compatible server/CLI: live SSE streaming, `/v1/chat/completions`,

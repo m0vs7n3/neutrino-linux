@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import ctypes
 import hmac
+import ipaddress
 import json
 import math
 import os
@@ -52,7 +53,7 @@ MAX_TOOL_NAME_CHARS = 256
 MAX_TOOL_DESC_CHARS = 65536
 ALLOWED_CONFIG_KEYS = {
     "host", "port", "ctx", "threads", "backend", "kv_mode", "effort",
-    "max_tokens", "api_key", "queue_timeout", "cors_origin", "max_body_bytes",
+    "max_tokens", "api_key", "queue_timeout", "cors_origin", "allowed_hosts", "max_body_bytes",
     "max_new_ceiling", "client_timeout", "max_request_threads", "weights", "lib",
 }
 
@@ -233,8 +234,24 @@ class NeutrinoTokenizer:
 
     def encode_messages(self, messages: list[dict], reasoning_effort: Any = "medium",
                         tools: Optional[list] = None, enable_thinking: Optional[bool] = None) -> tuple[list[int], str]:
-        text = self.render(messages, reasoning_effort, tools, enable_thinking)
-        ids = self.tok.encode(text, add_special_tokens=False).ids
+        # Control markers inside user or tool text must stay plain text. They are taken out
+        # before the template runs and encoded in two pieces, which the tokenizer does not
+        # recognise as a marker.
+        nonce, markers = uuid.uuid4().hex, []
+
+        def shield(x):
+            if isinstance(x, str):
+                return re.sub(r"<\|[a-z0-9_]+\|>",
+                              lambda m: f"[[{nonce}:{markers.append(m[0]) or len(markers) - 1}]]", x)
+            if isinstance(x, dict):
+                return {k: shield(v) for k, v in x.items()}
+            return [shield(v) for v in x] if isinstance(x, list) else x
+
+        text = self.render(shield(messages), reasoning_effort, shield(tools), enable_thinking)
+        ids: list[int] = []
+        for i, part in enumerate(re.split(rf"\[\[{nonce}:(\d+)\]\]", text)):
+            for piece in ("<|", markers[int(part)][2:]) if i % 2 else (part,):
+                ids += self.tok.encode(piece, add_special_tokens=False).ids
         if tools and ids[-2:] == [200001, 200004]:
             ids = ids[:-1]
         return ids, text
@@ -256,15 +273,20 @@ def default_thinking_budget(max_tokens: int, effort: Any, enable_thinking: Optio
     if mt < 768:
         return max(0, mt // 2)
     if e <= 0.25:
-        return min(2048, max(512, mt - 1024))
-    if e <= 0.6:
-        return min(4096, max(1024, mt - 2048))
-    if e >= 0.9:
-        return max(2048, mt - 2048)
-    return min(12288, max(2048, mt - 2048))
+        budget = min(2048, max(512, mt - 1024))
+    elif e <= 0.6:
+        budget = min(4096, max(1024, mt - 2048))
+    elif e >= 0.9:
+        budget = max(2048, mt - 2048)
+    else:
+        budget = min(12288, max(2048, mt - 2048))
+    # Always leave room for the answer: 1,024 tokens, or half of a small limit.
+    return min(budget, mt - min(mt // 2, 1024))
 
 
 def sample_logits(logits: np.ndarray, temperature: float, top_p: float, rng: np.random.Generator) -> int:
+    if np.isnan(logits).any():
+        raise RuntimeError("the engine returned broken numbers (NaN)")
     if temperature <= 1e-5:
         return int(np.argmax(logits))
     l = logits.astype(np.float64) / float(temperature)
@@ -302,6 +324,7 @@ class GenResult:
     forced_summary: bool = False
     tool_calls: list[dict] = None
     repetition_stopped: bool = False
+    cached_tokens: int = 0
 
     def __post_init__(self):
         if self.tool_calls is None:
@@ -312,7 +335,7 @@ class GenResult:
             "prompt_tokens": self.prompt_tokens,
             "completion_tokens": self.completion_tokens,
             "total_tokens": self.prompt_tokens + self.completion_tokens,
-            "prompt_tokens_details": {"cached_tokens": 0},
+            "prompt_tokens_details": {"cached_tokens": self.cached_tokens},
             "completion_tokens_details": {},
         }
         return out
@@ -698,6 +721,15 @@ class Generator:
         self.engine = engine
         self.tok = tok
         self._lock = threading.Lock()
+        self.held: Optional[list[int]] = None       # tokens the engine has seen since the last reset
+        self.failed: Optional[str] = None           # set once the engine has failed, never cleared
+
+    def _call(self, method, *args, **kwargs):
+        try:
+            return method(*args, **kwargs)
+        except Exception as e:
+            self.failed = str(e) or type(e).__name__
+            raise
 
     def generate_stream(self, messages: list[dict], *, reasoning_effort: Any = "medium",
                         enable_thinking: Optional[bool] = None, max_tokens: int = 512,
@@ -737,15 +769,25 @@ class Generator:
             else:
                 budget = default_thinking_budget(max_tokens, reasoning_effort, enable_thinking)
             rng = np.random.default_rng(seed if seed is not None else np.random.default_rng().integers(0, 2**63 - 1))
-            self.engine.reset()
+            if self.failed:                         # even reset() may hang on a lost GPU
+                raise RuntimeError(f"the engine has failed: {self.failed}")
+            held, self.held = self.held, None       # stays None if this request fails half way
+            if not held or len(held) >= len(prompt_ids) or prompt_ids[:len(held)] != held:
+                held = []
+                self._call(self.engine.reset)
+            cached = len(held)
             if _is_cancelled(cancel):
                 raise GenerationCancelled()
-            t0 = time.perf_counter()
+            t0 = beat = time.perf_counter()
             last_logits = None
-            for i, tid in enumerate(prompt_ids):
-                last_logits = self.engine.step(tid, want_logits=(i == len(prompt_ids) - 1))
+            for i, tid in enumerate(prompt_ids[cached:], cached):
+                last_logits = self._call(self.engine.step, tid, want_logits=(i == len(prompt_ids) - 1))
+                held.append(tid)
                 if _is_cancelled(cancel):
                     raise GenerationCancelled()
+                if time.perf_counter() - beat > 5.0:
+                    beat = time.perf_counter()
+                    yield {"type": "progress"}
             t1 = time.perf_counter()
 
             generated: list[int] = []
@@ -781,6 +823,8 @@ class Generator:
                 return out
 
             stop_hit = False
+            raw_stops = [s for s in stop or [] if s] if raw_events else []
+            raw_keep, raw_tail = max(map(len, raw_stops), default=0), ""
             t_decode0 = time.perf_counter()
             logits = last_logits
             while len(generated) < max_tokens:
@@ -797,6 +841,9 @@ class Generator:
                 delta = decoder.add(tok_id)
                 if raw_events and delta:
                     yield {"type": "raw_delta", "text": delta}
+                    if raw_stops:
+                        raw_tail = (raw_tail + delta)[-(raw_keep + len(delta)):]
+                        stop_hit = stop_hit or any(s in raw_tail for s in raw_stops)
                 if delta:
                     for ev in transform(parser.feed(delta)):
                         yield ev
@@ -820,7 +867,7 @@ class Generator:
                 if (not forced_queue and parser.mode == "text"
                         and RepeatGuard.repeated(generated, 16, 4)):
                     repetition_stopped = True
-                    finish_reason = "stop"
+                    finish_reason = "length"    # cut off, not finished
                     break
                 if len(generated) >= max_tokens:
                     finish_reason = "length"
@@ -841,7 +888,8 @@ class Generator:
                         think_done = True
                 if _is_cancelled(cancel):
                     raise GenerationCancelled()
-                logits = self.engine.step(tok_id, want_logits=True)
+                logits = self._call(self.engine.step, tok_id, want_logits=True)
+                held.append(tok_id)
             else:
                 finish_reason = "length"
 
@@ -884,16 +932,17 @@ class Generator:
                 completion_tokens=n_dec,
                 prefill_s=prefill_s,
                 decode_s=decode_s,
-                prefill_tps=(len(prompt_ids) / prefill_s) if prefill_s > 0 else 0.0,
+                prefill_tps=((len(prompt_ids) - cached) / prefill_s) if prefill_s > 0 else 0.0,
                 decode_tps=(n_dec / decode_s) if decode_s > 0 else 0.0,
                 thinking_budget=budget,
                 forced_summary=forced_summary,
                 tool_calls=tool_calls,
                 repetition_stopped=repetition_stopped,
+                cached_tokens=cached,
             )
             stats = {
                 "prompt_tokens": result.prompt_tokens,
-                "prefill_new_tokens": result.prompt_tokens,
+                "prefill_new_tokens": result.prompt_tokens - cached,
                 "completion_tokens": result.completion_tokens,
                 "prefill_s": prefill_s,
                 "decode_s": decode_s,
@@ -903,8 +952,9 @@ class Generator:
                 "forced_summary": forced_summary,
                 "repetition_stopped": repetition_stopped,
                 "spec_active": False,
-                "cache_source": "cold",
+                "cache_source": "previous_turn" if cached else "cold",
             }
+            self.held = held
             yield {"type": "done", "result": result, "stats": stats}
 
     def generate(self, messages: list[dict], *, reasoning_effort: Any = "medium",
@@ -1305,6 +1355,18 @@ def validate_responses_request(req: dict, *, default_effort: Any = "medium",
                     typ = item.get("type")
                     if typ in (None, "message"):
                         messages.append({"role": item.get("role"), "content": item.get("content")})
+                    elif typ == "function_call":
+                        call = {"id": item.get("call_id"), "type": "function", "function": {
+                            "name": item.get("name"), "arguments": item.get("arguments")}}
+                        if messages and messages[-1].get("tool_calls"):     # several calls in one turn
+                            messages[-1]["tool_calls"].append(call)
+                        else:
+                            messages.append({"role": "assistant", "content": None, "tool_calls": [call]})
+                    elif typ == "function_call_output":
+                        messages.append({"role": "tool", "tool_call_id": item.get("call_id"),
+                                         "content": item.get("output")})
+                    elif typ == "reasoning":
+                        continue
                     else:
                         raise APIError(400, f"unsupported input item type: {typ!r}", param="input")
                 else:
@@ -1492,13 +1554,15 @@ class NeutrinoHTTPServer(ThreadingHTTPServer):
                  default_max_tokens: int, api_key: Optional[str],
                  queue_timeout: float, cors_origin: str, log_json: bool,
                  max_body_bytes: int, max_new_ceiling: Optional[int],
-                 client_timeout: float, max_request_threads: int = 32):
+                 client_timeout: float, max_request_threads: int = 32,
+                 allowed_hosts: Iterable[str] = ()):
         self.gen = gen
         self.default_effort = default_effort
         self.default_max_tokens = default_max_tokens
         self.api_key = api_key
         self.queue_timeout = float(queue_timeout)
-        self.cors_origin = cors_origin or "*"
+        self.cors_origin = cors_origin
+        self.allowed_hosts = {h.strip().lower() for h in allowed_hosts}
         self.log_json = bool(log_json)
         self.max_body_bytes = int(max_body_bytes)
         self.max_new_ceiling = max_new_ceiling
@@ -1510,12 +1574,27 @@ class NeutrinoHTTPServer(ThreadingHTTPServer):
         self.active_cancels: set[threading.Event] = set()
         self.active_lock = threading.Lock()
         self.active_generations = 0
+        self.idle: dict[socket.socket, float] = {}  # connection -> silent since, oldest first
         self.metrics = Metrics()
         self.started_at = time.time()
         super().__init__(addr, handler)
 
+    def close_idle(self, min_age: float = 0.0, most: Optional[int] = None) -> bool:
+        """Close connections that are not in the middle of a request, the most silent first."""
+        now = time.monotonic()
+        idle = [c for c, since in list(self.idle.items()) if now - since >= min_age][:most]
+        for sock in idle:
+            self.idle.pop(sock, None)
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+        return bool(idle)
+
     def process_request(self, request, client_address):
-        if not self.request_slots.acquire(blocking=False):
+        # When every slot is taken, the connection that has been silent longest makes room.
+        if not (self.request_slots.acquire(blocking=False)
+                or (self.close_idle(min_age=1.0, most=1) and self.request_slots.acquire(timeout=1.0))):
             try:
                 body = (b'{"error":{"message":"too many concurrent requests",'
                         b'"type":"server_error","param":null,"code":"too_many_requests"}}')
@@ -1556,11 +1635,13 @@ class NeutrinoHTTPServer(ThreadingHTTPServer):
             cancels = list(self.active_cancels)
         for ev in cancels:
             ev.set()
+        self.close_idle()
 
 
 class NeutrinoHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server_version = f"neutrino-linux/{VERSION}"
+    _body_read = False
     sys_version = ""
 
     def setup(self):
@@ -1569,6 +1650,11 @@ class NeutrinoHandler(BaseHTTPRequestHandler):
             self.connection.settimeout(self.server.client_timeout)
         except Exception:
             pass
+        self.server.idle[self.connection] = time.monotonic()
+
+    def finish(self):
+        self.server.idle.pop(self.connection, None)
+        super().finish()
 
     @staticmethod
     def _safe_request_id(raw: Optional[str]) -> str:
@@ -1587,12 +1673,33 @@ class NeutrinoHandler(BaseHTTPRequestHandler):
         self._status = int(code)
         self._headers_started = True
         super().send_response(code, message)
+        # A body that was not read would be taken for the next request, so close the connection.
+        headers = getattr(self, "headers", None) or {}
+        if not self._body_read and (headers.get("Transfer-Encoding")
+                                    or headers.get("Content-Length", "0").strip() != "0"):
+            self.send_header("Connection", "close")     # http.server closes it when it sees this
 
     def _cors_headers(self):
         origin = self.server.cors_origin
-        self.send_header("Access-Control-Allow-Origin", origin)
-        if origin != "*":
-            self.send_header("Vary", "Origin")
+        if origin:
+            self.send_header("Access-Control-Allow-Origin", origin)
+            if origin != "*":
+                self.send_header("Vary", "Origin")
+
+    def _check_site(self):
+        """Refuse requests that a foreign web page makes through the user's browser."""
+        host = (self.headers.get("Host") or "").strip()
+        name = re.sub(r":\d*$", "", host).strip("[]").lower()
+        try:
+            ipaddress.ip_address(name)      # DNS rebinding needs a name, an address is safe
+        except ValueError:
+            if name and name != "localhost" and name not in self.server.allowed_hosts:
+                raise APIError(403, f"unknown Host {name!r}; start the server with --allowed-host to accept it",
+                               "permission_error", param="Host", code="host_not_allowed")
+        origin = self.headers.get("Origin")
+        if origin and self.server.cors_origin not in ("*", origin):
+            raise APIError(403, "this web origin is not allowed; see --cors-origin", "permission_error",
+                           param="Origin", code="origin_not_allowed")
 
     @staticmethod
     def _json_bytes(obj: dict) -> bytes:
@@ -1653,8 +1760,14 @@ class NeutrinoHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.close_connection = True
 
+    def _sse_comment(self) -> bool:
+        """Keeps clients and proxies from giving up while a long prompt is read."""
+        return self._sse_write(b": keep-alive\n\n")
+
     def _sse_send(self, obj: dict) -> bool:
-        data = b"data: " + self._json_bytes(obj) + b"\n\n"
+        return self._sse_write(b"data: " + self._json_bytes(obj) + b"\n\n")
+
+    def _sse_write(self, data: bytes) -> bool:
         try:
             self.wfile.write(data)
             self.wfile.flush()
@@ -1721,6 +1834,8 @@ class NeutrinoHandler(BaseHTTPRequestHandler):
         self._path = self.path
         self._cancel_event = threading.Event()
         self._client_gone = False
+        self._body_read = False
+        self.server.idle.pop(self.connection, None)
         try:
             self._route(method)
         except APIError as e:
@@ -1762,6 +1877,13 @@ class NeutrinoHandler(BaseHTTPRequestHandler):
             except Exception:
                 pass
             self._log_request(method, status)
+            if self.server.gen.failed and not self.server.shutdown_event.is_set():
+                self.server.initiate_shutdown()
+                threading.Thread(target=self.server.shutdown, daemon=True).start()
+            if self.server.shutdown_event.is_set():
+                self.close_connection = True
+            elif not self.close_connection:
+                self.server.idle[self.connection] = time.monotonic()
 
     @staticmethod
     def _log_safe(value: Any) -> str:
@@ -1809,6 +1931,7 @@ class NeutrinoHandler(BaseHTTPRequestHandler):
         if len(path) > 1 and path.endswith("/"):
             path = path[:-1]
         self._path = path
+        self._check_site()
         if method in ("GET", "HEAD"):
             if path in ("/health", "/v1/health"):
                 self._endpoint = "health"
@@ -1877,14 +2000,15 @@ class NeutrinoHandler(BaseHTTPRequestHandler):
             with srv.active_lock:
                 active = srv.active_generations
             self._send_json({
-                "status": "ok", "model": MODEL_ID, "backend": gen.engine.backend,
+                "status": "error" if gen.failed else "ok", "error": gen.failed,
+                "model": MODEL_ID, "backend": gen.engine.backend,
                 "backend_info": gen.engine.backend_info,
                 "context_window": gen.engine.max_seq,
                 "version": VERSION,
                 "uptime_s": round(time.time() - srv.started_at, 3),
                 "active_generations": active,
                 "queue_timeout": srv.queue_timeout,
-            })
+            }, 503 if gen.failed else 200)
             return
         if path == "/metrics":
             self._send_text(srv.metrics.render(srv), 200,
@@ -1952,6 +2076,11 @@ class NeutrinoHandler(BaseHTTPRequestHandler):
         return line
 
     def _read_body(self) -> bytes:
+        body = self._read_whole_body()
+        self._body_read = True
+        return body
+
+    def _read_whole_body(self) -> bytes:
         max_bytes = self.server.max_body_bytes
         deadline = self._body_deadline()
         te_raw = self.headers.get("Transfer-Encoding")
@@ -2035,6 +2164,14 @@ class NeutrinoHandler(BaseHTTPRequestHandler):
             raise APIError(400, f"invalid JSON body: {e}", code="invalid_json")
         if not isinstance(obj, dict):
             raise APIError(400, "request body must be a JSON object", code="invalid_json")
+        # null means "not set", as in the OpenAI API.
+        obj = {k: v for k, v in obj.items() if v is not None}
+        if obj.get("logprobs"):
+            raise APIError(400, "logprobs is not supported", param="logprobs", code="unsupported_parameter")
+        fmt = obj.get("response_format")
+        if fmt is not None and (not isinstance(fmt, dict) or fmt.get("type") != "text"):
+            raise APIError(400, "only response_format type text is supported", param="response_format",
+                           code="unsupported_parameter")
         return obj
 
     def _acquire_generation(self):
@@ -2254,6 +2391,9 @@ class NeutrinoHandler(BaseHTTPRequestHandler):
                     }
                     if not self._sse_send(chunk):
                         return
+                elif typ == "progress":
+                    if not self._sse_comment():
+                        return
                 elif typ == "done":
                     result = ev["result"]
             if result is None:
@@ -2325,7 +2465,7 @@ class NeutrinoHandler(BaseHTTPRequestHandler):
                 [], reasoning_effort="none", enable_thinking=False,
                 max_tokens=parsed["max_tokens"], temperature=parsed["temperature"],
                 top_p=parsed["top_p"], seed=parsed["seed"],
-                prompt_override=(ids, parsed["prompt"]),
+                prompt_override=(ids, parsed["prompt"]), stop=parsed["stop"],
                 cancel=self._cancel_checker(), raw_events=True)
             if parsed["stream"]:
                 self._stream_completions(gen_stream, parsed, cid, created)
@@ -2380,6 +2520,9 @@ class NeutrinoHandler(BaseHTTPRequestHandler):
                             return
                     if stop_filter.stopped and stop_filter.stop_hit in user_stops:
                         stopped_by_user = True
+                elif typ == "progress":
+                    if not self._sse_comment():
+                        return
                 elif typ == "done":
                     result = ev["result"]
             if result is None:
@@ -2476,7 +2619,7 @@ class NeutrinoHandler(BaseHTTPRequestHandler):
                     "input_tokens": result.prompt_tokens,
                     "output_tokens": result.completion_tokens,
                     "total_tokens": result.prompt_tokens + result.completion_tokens,
-                    "input_tokens_details": {"cached_tokens": 0},
+                    "input_tokens_details": {"cached_tokens": result.cached_tokens},
                     "output_tokens_details": {},
                 },
                 "fermion_stats": self._stats(result, stats),
@@ -2498,17 +2641,19 @@ class NeutrinoHandler(BaseHTTPRequestHandler):
 def make_server(gen: Generator, host: str, port: int, default_effort: Any = "medium",
                 default_max_tokens: int = 512, *, api_key: Optional[str] = None,
                 queue_timeout: float = DEFAULT_QUEUE_TIMEOUT,
-                cors_origin: str = "*", log_json: bool = False,
+                cors_origin: str = "", log_json: bool = False,
                 max_body_bytes: int = DEFAULT_MAX_BODY_BYTES,
                 max_new_ceiling: Optional[int] = None,
                 client_timeout: float = 60.0,
-                max_request_threads: int = 32) -> NeutrinoHTTPServer:
+                max_request_threads: int = 32,
+                allowed_hosts: Iterable[str] = ()) -> NeutrinoHTTPServer:
     return NeutrinoHTTPServer(
         (host, port), NeutrinoHandler, gen=gen, default_effort=default_effort,
         default_max_tokens=default_max_tokens, api_key=api_key,
         queue_timeout=queue_timeout, cors_origin=cors_origin, log_json=log_json,
         max_body_bytes=max_body_bytes, max_new_ceiling=max_new_ceiling,
-        client_timeout=client_timeout, max_request_threads=max_request_threads)
+        client_timeout=client_timeout, max_request_threads=max_request_threads,
+        allowed_hosts=allowed_hosts)
 
 
 class ConfigError(Exception):
@@ -2649,7 +2794,10 @@ def resolve_settings(args) -> None:
                                    DEFAULT_QUEUE_TIMEOUT, _cfg_float)
         if args.queue_timeout < 0:
             raise ConfigError("queue_timeout must be >= 0")
-        args.cors_origin = _pick(args, "cors_origin", None, cfg, "cors_origin", "*", _cfg_str)
+        args.cors_origin = _pick(args, "cors_origin", None, cfg, "cors_origin", "", _cfg_str)
+        args.allowed_host = getattr(args, "allowed_host", None) or cfg.get("allowed_hosts") or []
+        if not (isinstance(args.allowed_host, list) and all(isinstance(h, str) for h in args.allowed_host)):
+            raise ConfigError("allowed_hosts must be a list of strings")
         args.max_body_bytes = _pick(args, "max_body_bytes", None, cfg, "max_body_bytes",
                                     DEFAULT_MAX_BODY_BYTES, _cfg_int)
         if args.max_body_bytes < 1:
@@ -2696,7 +2844,8 @@ def cmd_serve(args):
         cors_origin=args.cors_origin, log_json=args.log_json,
         max_body_bytes=args.max_body_bytes, max_new_ceiling=args.max_new_ceiling,
         client_timeout=args.client_timeout,
-        max_request_threads=getattr(args, "max_request_threads", 32))
+        max_request_threads=getattr(args, "max_request_threads", 32),
+        allowed_hosts=args.allowed_host)
     stop_requested = threading.Event()
 
     def handle_signal(signum, frame):
@@ -2734,6 +2883,11 @@ def cmd_serve(args):
                 signal.signal(signal.SIGTERM, old_term)
             except Exception:
                 pass
+        if gen.failed:
+            # Let systemd start a fresh process. Freeing a lost GPU may hang, so leave at once.
+            sys.stderr.write(f"[neutrino] the engine has failed: {gen.failed}\n")
+            sys.stderr.flush()
+            os._exit(1)
         if gen._lock.acquire(timeout=10.0):
             gen._lock.release()
             eng.close()
@@ -2825,7 +2979,9 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--queue-timeout", type=float, default=None,
                    help="seconds a request waits for the single generation slot (default 120)")
     s.add_argument("--cors-origin", default=None,
-                   help="Access-Control-Allow-Origin value (default *)")
+                   help="web origin that may use the server from a browser, or * (default: none)")
+    s.add_argument("--allowed-host", action="append", default=[],
+                   help="host name clients may use besides localhost and IP addresses (repeatable)")
     s.add_argument("--log-json", action="store_true",
                    help="emit one JSON log line per request to stderr")
     s.add_argument("--max-body-bytes", type=int, default=None,

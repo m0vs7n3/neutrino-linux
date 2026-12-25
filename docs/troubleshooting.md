@@ -284,7 +284,7 @@ rejected**.
 | `config file not found: <path>` | Explicit `--config`/`NEUTRINO_CONFIG` path doesn't exist. Create it or remove the flag/env. |
 | `failed to load config <path>: ...` | TOML syntax error; validate quoting/tables. |
 | `config <path> must be a TOML table` | The file must be a TOML table at top level. |
-| `unknown config key(s): foo` | Remove the misspelled/unsupported key. Allowed keys: `host`, `port`, `ctx`, `threads`, `backend`, `kv_mode`, `effort`, `max_tokens`, `api_key`, `queue_timeout`, `cors_origin`, `max_body_bytes`, `max_new_ceiling`, `client_timeout`, `max_request_threads`, `weights`, `lib`. |
+| `unknown config key(s): foo` | Remove the misspelled/unsupported key. Allowed keys: `host`, `port`, `ctx`, `threads`, `backend`, `kv_mode`, `effort`, `max_tokens`, `api_key`, `queue_timeout`, `cors_origin`, `allowed_hosts`, `max_body_bytes`, `max_new_ceiling`, `client_timeout`, `max_request_threads`, `weights`, `lib`. |
 | `backend must be one of cpu, vulkan, auto` | Use one of those exact lowercase values. |
 | `kv_mode must be one of k4v2, fp16` | Use `k4v2` (default compressed) or `fp16` (A/B; not for 131K on 14 GiB). |
 | `effort: unknown reasoning_effort ...` | Use `none\|minimal\|low\|medium\|high\|xhigh\|max` or a number in `[0, 0.99]`. |

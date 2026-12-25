@@ -455,8 +455,8 @@ connection). Key concurrency pieces:
   `/`; `OPTIONS` CORS preflight. SSE event order and error envelopes are
   documented in [`api.md`](api.md).
 - **Auth/CORS/logging/metrics**: optional Bearer/`X-API-Key` check on
-  `/v1/*` except health/metrics; `Access-Control-Allow-Origin` on every
-  response; `X-Request-ID` echo/generation; stderr request log (plain or
+  `/v1/*` except health/metrics; foreign `Origin` and unknown `Host` refused
+  unless allowed; `X-Request-ID` echo/generation; stderr request log (plain or
   `--log-json` one JSON object per line); thread-safe `Metrics` rendered as
   Prometheus 0.0.4 text. Graceful shutdown handles `SIGINT`/`SIGTERM` by
   cancelling active generations, stopping the serving loop, waiting for the
