@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased (swarm review round 2)
+## 0.3.0 — 2026-12-25
+
+### Swarm review round 2
 
 - **Prompt-state cache:** `n2_save_state`/`n2_restore_state` snapshot local KV
   rings + per-pass conv states at prompt end; multi-turn prompts that share a
@@ -32,7 +34,7 @@
   validation, HTTP hardening, prompt cache/snapshot, fake-weights loader,
   shader/source sanity) wired into CI, `verify_all.sh`, and `swarm_test.sh`.
 
-## Unreleased (external review fixes, items 1-21)
+### External review fixes (items 1–21)
 
 Applied the tested fixes from the independent review handoff (commit `ce50348`):
 - Answer room in default thinking budget; SSE keep-alive comments during long

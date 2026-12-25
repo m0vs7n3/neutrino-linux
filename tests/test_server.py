@@ -184,7 +184,7 @@ class FirstServerTests(unittest.TestCase):
 
     def test_01_version_and_help(self):
         out = subprocess.check_output([sys.executable, str(SCRIPT), "--version"], text=True)
-        self.assertEqual(out.strip(), "neutrino-linux 0.2.0")
+        self.assertEqual(out.strip(), "neutrino-linux 0.3.0")
         out2 = subprocess.check_output([sys.executable, str(SCRIPT), "serve", "--help"], text=True)
         for flag in ("--api-key", "--queue-timeout", "--warmup", "--max-new-ceiling",
                      "--log-json", "--port", "--config"):
@@ -199,7 +199,7 @@ class FirstServerTests(unittest.TestCase):
         self.assertEqual(body["model"], "neutrino-2")
         self.assertEqual(body["backend"], "cpu")
         self.assertEqual(body["context_window"], 128)
-        self.assertEqual(body["version"], "0.2.0")
+        self.assertEqual(body["version"], "0.3.0")
         self.assertIn("x-request-id", rh)
         self.assertNotIn("access-control-allow-origin", rh)
 

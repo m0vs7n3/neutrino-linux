@@ -34,7 +34,7 @@ import numpy as np
 from jinja2 import Environment
 from tokenizers import Tokenizer
 
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 VERSION_STRING = f"neutrino-linux {VERSION}"
 MODEL_ID = "neutrino-2"
 _ROOT_ENV = os.environ.get("NEUTRINO_ROOT")

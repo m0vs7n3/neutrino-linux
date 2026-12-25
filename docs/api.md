@@ -18,7 +18,7 @@ which are used by other local services).
 ## CLI and configuration
 
 ```text
-neutrino --version              # neutrino-linux 0.2.0
+neutrino --version              # neutrino-linux 0.3.0
 neutrino --help
 neutrino serve --help
 ```
@@ -285,7 +285,7 @@ present.
 
 ```json
 {"status":"ok","model":"neutrino-2","backend":"vulkan",
- "backend_info":"...","context_window":8192,"version":"0.2.0",
+ "backend_info":"...","context_window":8192,"version":"0.3.0",
  "uptime_s":12.3,"active_generations":0,"queue_timeout":120.0}
 ```
 
