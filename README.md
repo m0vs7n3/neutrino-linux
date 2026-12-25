@@ -13,11 +13,12 @@ checkpoint. The repository also ships CPU NEON + Vulkan Aurora kernels, a
 Python frontend with the bundled tokenizer/chat template, and an
 OpenAI-compatible HTTP server with live SSE streaming.
 
-**At a glance:** ~25.5 tok/s prefill on a 1K prompt, ~26.7 tok/s short decode,
-18.4 / 14.7 / 10.6 tok/s at 32K / 65K / 131K positions, 380 / 580 / 980 MiB KV
-at those contexts, and exact recall of an identifier buried in an 8K-token
-prompt. All numbers are measured on real weights on the machine above; see
-[Performance](#performance) and [`docs/benchmarks.json`](docs/benchmarks.json).
+**At a glance:** 25.1–25.5 tok/s prefill on a 1K prompt, ~26.9 tok/s short
+decode, 19.8–20.3 / 16.6–17.7 / 13.9–14.0 / 10.0–10.3 tok/s at 16K / 32K /
+65K / 131K positions, 980 MiB KV at 131K, and exact recall of an identifier
+buried in an 8K-token prompt. All numbers are measured on real weights on the
+machine above; see [Performance](#performance) and
+[`docs/benchmarks.json`](docs/benchmarks.json).
 
 > **Status:** v0.2.0. Working end-to-end on real weights. Speculative decoding
 > and exact Fermion `k4v2`/`k3v2` bitstream compatibility are **not**
@@ -76,7 +77,8 @@ and are not redistributed here.
 ### 1. Clone and install Python dependencies
 
 ```bash
-git clone <repository-url> neutrino-linux
+git clone https://github.com/m0vs7n3/neutrino-linux.git
+cd neutrino-linux
 cd neutrino-linux
 
 # Option A: uv (recommended in the original environment)
@@ -621,7 +623,7 @@ symptoms, error strings, and fixes.
   tokens was not run end-to-end (full long-context prefill is slow); the 8K
   needle run is a full real prefill + generation.
 - **Prefill is sequential** (no batched/GEMM prefill frame), so prefill and
-  decode throughput are close (~25.5 / 26.7 tok/s at short context).
+  decode throughput are close (~25.1–25.5 prefill / ~26.9 tok/s short decode).
 - **`/v1/responses` is non-streaming only** (`stream: true` returns 501
   `not_implemented`). `tool_choice` values are validated, but only `none`
   removes tools; there is no constrained-decoding grammar to force a specific
