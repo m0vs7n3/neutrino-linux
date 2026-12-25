@@ -5,7 +5,7 @@
 layout(local_size_x = 128) in;
 layout(push_constant) uniform PC {
   uint part_o_off, part_m_off, part_l_off, sink_off, og_raw_off, sg_o_in_off;
-  uint o_unrot_off, o_mid_off, max_chunks, num_chunks;
+  uint o_unrot_off, o_mid_off, max_chunks, num_chunks, is_compressed;
 } pc;
 layout(std430, binding = 0) readonly buffer W { uint w[]; };
 layout(std430, binding = 1) buffer S { uint s[]; };
@@ -37,10 +37,25 @@ void main() {
     float o = ldf(pc.part_o_off + (idx * 128u + tid) * 4u);
     num += o * exp(m - mx);
   }
+  float vsum = num / denom;
+  if (pc.is_compressed != 0u) {
+    buf[tid] = vsum;
+    barrier();
+    for (uint len = 1u; len < 128u; len <<= 1) {
+      float a = buf[tid];
+      float p = buf[tid ^ len];
+      float nv = ((tid & len) == 0u) ? (a + p) : (p - a);
+      barrier();
+      buf[tid] = nv;
+      barrier();
+    }
+    vsum = buf[tid] * 0.08838834764831845;
+    barrier();
+  }
   uint didx = h * 128u + tid;
   float og = ldf(pc.og_raw_off + didx * 4u);
   float sig = 1.0 / (1.0 + exp(-og));
-  float unrot = (num / denom) * sig;
+  float unrot = vsum * sig;
   stf(pc.o_unrot_off + didx * 4u, unrot);
   float v = unrot * ldf(pc.sg_o_in_off + didx * 4u);
   buf[tid] = v;

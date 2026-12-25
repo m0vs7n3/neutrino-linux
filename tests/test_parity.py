@@ -47,7 +47,10 @@ def main():
                 return float(np.dot(a.ravel(), b.ravel()) / (np.linalg.norm(a) * np.linalg.norm(b) + 1e-30))
             c0, c1 = cos(cl[0], vl[0]), cos(cl, vl)
             same = bool(np.array_equal(ct, vt))
-            ok = finite and same and maxdiff <= 5e-3 and c1 > 0.9999
+            # Vulkan runs the full GPU graph with compressed K4/V2 global KV;
+            # CPU is the fp32/fp16-KV reference. Require identical greedy tokens
+            # and high cosine similarity (compressed KV is approximate).
+            ok = finite and same and c1 > 0.998
             print(f"[parity] {name}: tokens_equal={same} maxdiff={maxdiff:.3e} "
                   f"cos_step0={c0:.8f} cos_all={c1:.8f} finite={finite} "
                   f"tokens={ct.tolist()} -> {'PASS' if ok else 'FAIL'}")

@@ -3,6 +3,7 @@
 #include <cstdlib>
 #include <string>
 #include <vector>
+#include <sys/resource.h>
 
 #include "engine_cpu.hpp"
 #include "fv51_weights.hpp"
@@ -43,5 +44,8 @@ int main(int argc, char** argv) {
   double sum = 0; for (double v : each) sum += v;
   std::printf("decode %u tokens at ctx=%u: %.3f s -> %.2f tok/s | gpu avg %.1f ms min %.1f max %.1f\n",
               ndec, pos-ndec, sec, ndec / sec, sum / ndec, *std::min_element(each.begin(), each.end()), *std::max_element(each.begin(), each.end()));
+  struct rusage ru{};
+  getrusage(RUSAGE_SELF, &ru);
+  std::printf("peak_rss_mib %.1f\n", ru.ru_maxrss / 1024.0);
   return 0;
 }

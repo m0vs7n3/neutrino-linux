@@ -16,8 +16,13 @@ layout(std430, binding = 0) readonly buffer W { uint w[]; };
 layout(std430, binding = 1) buffer S { uint s[]; };
 layout(std430, binding = 2) buffer KV { float16_t kv[]; };
 layout(std430, binding = 3) buffer ST { float st[]; };
+layout(std430, binding = 4) buffer KVQ { uint kvp[]; };
 shared float red[128];
 shared float rr[16];
+shared float qbuf[128];
+shared float fbuf[128];
+shared float codebuf[128];
+const float LM4_TH[15] = float[15](-2.354900,-1.811070,-1.411755,-1.079040,-0.783780,-0.511155,-0.252175,0.0,0.252175,0.511155,0.783780,1.079040,1.411755,1.811070,2.354900);
 const float INV_SQRT5 = 0.44721359549995793;
 const float INV_SQRT3 = 0.3333333333333333;
 const float QK_CLIP = 22.627416997969522;
@@ -49,7 +54,22 @@ void main() {
     qv *= ldf(pc.qscale_off + qidx * 4u);
     float qsum = reduce128(tid, qv * qv);
     float qfac = min(1.0, QK_CLIP / (sqrt(qsum) + 1e-6)) * log_sc;
-    s[(pc.q_ready_off >> 2) + qidx] = floatBitsToUint(qv * qfac);
+    float qfinal = qv * qfac;
+    if ((pc.flags & 1u) != 0u) {
+      qbuf[tid] = qfinal;
+      barrier();
+      for (uint len = 1u; len < 128u; len <<= 1) {
+        float a = qbuf[tid];
+        float p = qbuf[tid ^ len];
+        float nv = ((tid & len) == 0u) ? (a + p) : (p - a);
+        barrier();
+        qbuf[tid] = nv;
+        barrier();
+      }
+      qfinal = qbuf[tid] * 0.08838834764831845;
+      barrier();
+    }
+    s[(pc.q_ready_off >> 2) + qidx] = floatBitsToUint(qfinal);
     barrier();
     // Relative bias head prep.
     float rv = 0.0;
@@ -136,10 +156,79 @@ void main() {
   st[vs] = vs1; st[vs + 1u] = vs2; st[vs + 2u] = vcur;
   float kss = reduce128(tid, kout * kout);
   float kfac = min(1.0, QK_CLIP / (sqrt(kss) + 1e-6));
-  barrier();
-  kv[pc.cache_base_half + slot * 1024u + dim] = float16_t(kout * kfac);
+  if (!is_global) {
+    barrier();
+    kv[pc.cache_base_half + slot * 1024u + dim] = float16_t(kout * kfac);
+    float vss = reduce128(tid, vout * vout);
+    float vfac = 1.0 / sqrt(vss / 128.0 + eps);
+    barrier();
+    kv[pc.cache_base_half + pc.cache_cap * 1024u + slot * 1024u + dim] = float16_t(vout * vfac);
+    return;
+  }
+  float kq = kout * kfac;
+  float kstd = sqrt(reduce128(tid, kq * kq) / 128.0);
   float vss = reduce128(tid, vout * vout);
   float vfac = 1.0 / sqrt(vss / 128.0 + eps);
+  float vq = vout * vfac;
+  float vstd = sqrt(reduce128(tid, vq * vq) / 128.0);
+  float ksc = float(float16_t(max(kstd, 1e-8)));
+  float vsc = float(float16_t(max(vstd, 1e-8)));
+  // K: Hadamard, 4-bit LM4.
+  fbuf[tid] = kq;
   barrier();
-  kv[pc.cache_base_half + pc.cache_cap * 1024u + slot * 1024u + dim] = float16_t(vout * vfac);
+  for (uint len = 1u; len < 128u; len <<= 1) {
+    float a = fbuf[tid];
+    float p = fbuf[tid ^ len];
+    float nv = ((tid & len) == 0u) ? (a + p) : (p - a);
+    barrier();
+    fbuf[tid] = nv;
+    barrier();
+  }
+  float kt = fbuf[tid] * 0.08838834764831845;
+  float kn = kt / ksc;
+  uint kcode = 0u;
+  for (uint c = 0u; c < 15u; ++c) { if (kn > LM4_TH[c]) kcode = c + 1u; }
+  codebuf[tid] = float(kcode);
+  barrier();
+  uint tokbase = (pc.cache_base_half >> 1) + pos * 200u;
+  if (tid < 16u) {
+    uint word = 0u;
+    for (uint b = 0u; b < 4u; ++b) {
+      uint c0 = uint(codebuf[tid * 8u + b * 2u]);
+      uint c1 = uint(codebuf[tid * 8u + b * 2u + 1u]);
+      word |= (c0 | (c1 << 4)) << (b * 8u);
+    }
+    kvp[tokbase + hkv * 16u + tid] = word;
+  }
+  barrier();
+  // V: Hadamard, 2-bit LM2.
+  fbuf[tid] = vq;
+  barrier();
+  for (uint len = 1u; len < 128u; len <<= 1) {
+    float a = fbuf[tid];
+    float p = fbuf[tid ^ len];
+    float nv = ((tid & len) == 0u) ? (a + p) : (p - a);
+    barrier();
+    fbuf[tid] = nv;
+    barrier();
+  }
+  float vt = fbuf[tid] * 0.08838834764831845;
+  float vn = vt / vsc;
+  uint vcode = (vn < -0.978320) ? 0u : ((vn < 0.0) ? 1u : ((vn < 0.978320) ? 2u : 3u));
+  codebuf[tid] = float(vcode);
+  barrier();
+  if (tid < 8u) {
+    uint word = 0u;
+    for (uint b = 0u; b < 4u; ++b) {
+      uint c0 = uint(codebuf[tid * 16u + b * 4u + 0u]);
+      uint c1 = uint(codebuf[tid * 16u + b * 4u + 1u]);
+      uint c2 = uint(codebuf[tid * 16u + b * 4u + 2u]);
+      uint c3 = uint(codebuf[tid * 16u + b * 4u + 3u]);
+      word |= (c0 | (c1 << 2) | (c2 << 4) | (c3 << 6)) << (b * 8u);
+    }
+    kvp[tokbase + 128u + hkv * 8u + tid] = word;
+  }
+  if (tid == 0u) {
+    kvp[tokbase + 192u + hkv] = packHalf2x16(vec2(float16_t(ksc), float16_t(vsc)));
+  }
 }

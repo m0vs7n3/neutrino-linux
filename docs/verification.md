@@ -202,3 +202,91 @@ POST /v1/chat/completions  {"model":"neutrino-2","messages":[{"role":"user","con
 The first 32K attempt failed to allocate a weight chunk because CPU KV vectors
 had been allocated first; `n2_create_backend` now initializes Vulkan before the
 CPU KV caches, and the 32K smoke test passes.
+
+## 6. Full GPU graph, compressed KV and production server (milestone f6d062f + compressed KV)
+
+### 6.1 Full GPU-resident graph parity (real weights)
+
+`./build/test_graph models/neutrino-2-mac.weights` (tokens 0, 9707, 13;
+CPU reference is the fp32/fp16-KV engine, Vulkan uses the full graph with
+compressed K4/V2 global KV):
+
+```text
+step 0 tok 0:    maxdiff 1.344e+00  cos 0.9995105 top-1 equal (31274)
+step 1 tok 9707: maxdiff 2.168e+00  cos 0.9987537 top-1 equal (198)
+step 2 tok 13:   maxdiff 1.685e+00  cos 0.9994529 top-1 equal (68014)
+```
+
+Before enabling compressed KV, the same graph with fp16 KV matched the CPU
+reference much more tightly (`maxdiff <= 2.2e-2`, identical top-5, cosine
+0.9999999).
+
+### 6.2 Performance (full GPU graph, Vulkan Aurora)
+
+Final pre-compressed-KV full-graph build (`f6d062f`), Python CLI:
+```text
+prefill: 755 tokens in 29.915s -> 25.24 tok/s
+decode:  8 tokens in 0.292s -> 27.36 tok/s
+```
+`tests/bench_graph.cpp` kernel-level position-stepped runs:
+```text
+ctx=16384 pos=16382: 18.43 tok/s (gpu 53.5 ms/token)     [pre-compressed build]
+ctx=32768 pos=32766: 18.82 tok/s (gpu 52.5 ms/token)     [final compressed build]
+ctx=65536 pos=65534: 10.86 tok/s (gpu 90.1 ms/token)     [final compressed build]
+ctx=131072 pos=131070: 10.37 tok/s (gpu 95.4 ms/token)   [final compressed build]
+```
+These are single-token kernel timings at the target position with the full KV
+buffer allocated; they are not full-prefill runs.
+
+### 6.3 Compressed KV memory / RSS
+
+`./build/bench_graph <ctx> 0 1 <ctx-2>` (final compressed-KV build):
+
+```text
+ctx=32768:  graph scratch 136 MiB, kv 380 MiB, states 3 MiB | decode 18.82 tok/s | peak_rss_mib 9087.4
+ctx=65536:  graph scratch 140 MiB, kv 580 MiB, states 3 MiB | decode 10.86 tok/s | peak_rss_mib 9499.8
+ctx=131072: graph scratch 146 MiB, kv 980 MiB, states 3 MiB | decode 10.37 tok/s | peak_rss_mib 9649.9
+```
+
+980 MiB KV at 131K (below 1.1 GiB target); peak RSS below 10 GiB at all three
+contexts. The compressed format is a simplified per-token K4/V2 (Hadamard
+rotation + LM4/LM2 centroids + per-token fp16 std; 800 B/token/pass global,
+fp16 local ring), not byte-compatible with Fermion's reference `k4v2`/`k3v2`
+bitstream.
+
+### 6.4 Incident during 8K needle run
+
+A real ~8K-token needle prompt (`ctx 12288`) was started on the final build;
+during prefill the Aurora GPU firmware crashed:
+
+```text
+drm_aurora 582600000.gpu: Aurora GPU firmware crashed; aborting in-flight fences
+drm_aurora 582600000.gpu: fail-stop (EIO); GPU unusable until reboot
+RuntimeError: vkWaitForFences failed
+```
+
+After this, `vkQueueSubmit` fails with a lost device. Further Vulkan tests and
+the needle test require a machine reboot; CPU and CPU-server paths are
+unaffected.
+
+### 6.5 Production server/CLI
+
+Implemented in `tools/neutrino.py`, `docs/api.md`, `scripts/neutrino.service`:
+live token-by-token SSE, `/v1/chat/completions`, `/v1/completions`,
+`/v1/responses` (non-streaming), `/v1/models`, `/health`, `/metrics`, auth
+(`--api-key`/`NEUTRINO_API_KEY`), TOML config/env/CLI precedence, bounded
+queue with 429 timeout, cancellation on client disconnect, request logging,
+Prometheus counters, graceful shutdown. `tests/test_server.py` (16 tests,
+including real CPU non-stream and live SSE generation `2+2 -> 4`) passes, and
+`NEUTRINO_SKIP_SLOW=1` passes in ~4 s. See `docs/api.md` for details and
+documented limitations (`/v1/responses` streaming 501, tool_choice enforcement,
+heuristic repetition stopping).
+
+### 6.6 Not met / deferred
+
+- Speculative decoding with real `neutrino-2-draft-mac-v4.weights`: not
+  implemented (gate NOT met).
+- 8K real needle test and full 16K/32K prefill runs: not completed due to the
+  GPU firmware crash; rerun after reboot.
+- Final compressed-KV build full 1K prefill timing: not re-measured; 25.24
+  tok/s was measured on the full graph just before compressed KV was enabled.

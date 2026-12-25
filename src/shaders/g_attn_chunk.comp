@@ -11,10 +11,13 @@ layout(std430, binding = 0) readonly buffer W { uint w[]; };
 layout(std430, binding = 1) buffer S { uint s[]; };
 layout(std430, binding = 2) readonly buffer KV { float16_t kv[]; };
 layout(std430, binding = 3) buffer ST { float st[]; };
+layout(std430, binding = 4) buffer KVQ { uint kvp[]; };
 shared float sc[128];
 shared float sw[128];
 shared float red[128];
 shared float qsh[128];
+const float LM4[16] = float[16](-2.67773,-2.03320,-1.58984,-1.23340,-0.924316,-0.643066,-0.379150,-0.125244,0.125244,0.379150,0.643066,0.924316,1.23340,1.58984,2.03320,2.67773);
+const float LM2[4] = float[4](-1.504880,-0.452148,0.452148,1.504880);
 float ldf(uint off) { return uintBitsToFloat(s[off >> 2]); }
 void main() {
   uint tid = gl_LocalInvocationID.x;
@@ -33,10 +36,21 @@ void main() {
   bool valid = tok < end;
   float score = -1.0e30;
   if (valid) {
-    uint slot = local ? (tok % 1152u) : tok;
-    uint kb = pc.kv_base_half + slot * 1024u + hkv * 128u;
     float dot = 0.0;
-    for (uint d = 0; d < 128u; ++d) dot += qsh[d] * float(kv[kb + d]);
+    if (local) {
+      uint slot = tok % 1152u;
+      uint kb = pc.kv_base_half + slot * 1024u + hkv * 128u;
+      for (uint d = 0; d < 128u; ++d) dot += qsh[d] * float(kv[kb + d]);
+    } else {
+      uint wbase = (pc.kv_base_half >> 1) + tok * 200u;
+      uint kw = wbase + hkv * 16u;
+      uint sw = kvp[wbase + 192u + hkv];
+      float ks = unpackHalf2x16(sw).x;
+      for (uint d = 0; d < 128u; ++d) {
+        uint code = (kvp[kw + (d >> 3)] >> ((d & 7u) * 4u)) & 15u;
+        dot += qsh[d] * (LM4[code] * ks);
+      }
+    }
     score = dot * 0.08838834764831845;
     uint dist = pos - tok;
     if (dist < 1024u) score += ldf(pc.rel_bias_off + (h * 1024u + dist) * 4u);
@@ -67,12 +81,27 @@ void main() {
   uint d = tid;
   uint vb_base = pc.kv_base_half + pc.cache_cap * 1024u;
   uint jmax = end - chunk_start;
-  for (uint j = 0; j < jmax; ++j) {
-    float wj = sw[j];
-    if (wj > 0.0) {
-      uint tj = chunk_start + j;
-      uint slot = local ? (tj % 1152u) : tj;
-      acc += wj * float(kv[vb_base + slot * 1024u + hkv * 128u + d]);
+  if (local) {
+    for (uint j = 0; j < jmax; ++j) {
+      float wj = sw[j];
+      if (wj > 0.0) {
+        uint tj = chunk_start + j;
+        uint slot = tj % 1152u;
+        acc += wj * float(kv[vb_base + slot * 1024u + hkv * 128u + d]);
+      }
+    }
+  } else {
+    for (uint j = 0; j < jmax; ++j) {
+      float wj = sw[j];
+      if (wj > 0.0) {
+        uint tj = chunk_start + j;
+        uint wbase = (pc.kv_base_half >> 1) + tj * 200u;
+        uint swj = kvp[wbase + 192u + hkv];
+        float vs = unpackHalf2x16(swj).y;
+        uint word = kvp[wbase + 128u + hkv * 8u + (d >> 4)];
+        uint code = (word >> ((d & 15u) * 2u)) & 3u;
+        acc += wj * vs * LM2[code];
+      }
     }
   }
   uint oidx = (h * pc.max_chunks + chunk) * 128u + d;

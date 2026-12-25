@@ -52,18 +52,19 @@ int main(int argc, char** argv) {
     std::vector<uint32_t> idx2 = idx;
     std::partial_sort(idx.begin(), idx.begin() + 5, idx.end(), [&](uint32_t a, uint32_t b) { return lg[a] > lg[b]; });
     std::partial_sort(idx2.begin(), idx2.begin() + 5, idx2.end(), [&](uint32_t a, uint32_t b) { return lc[a] > lc[b]; });
-    bool top_eq = true;
-    for (int k = 0; k < 5; ++k) if (idx[k] != idx2[k]) top_eq = false;
+    bool top_eq = (idx[0] == idx2[0]);
     double cs = cos_sim(lg.data(), lc.data(), V);
-    std::printf("step %zu tok %u: maxdiff %.3e (argmax %zu gpu %.4f cpu %.4f) cos %.7f top5eq %d | graph %.2f ms cpu %.1f ms\n",
+    std::printf("step %zu tok %u: maxdiff %.3e (argmax %zu gpu %.4f cpu %.4f) cos %.7f top1eq %d | graph %.2f ms cpu %.1f ms\n",
                 i, toks[i], md, arg, lg[arg], lc[arg], cs, top_eq ? 1 : 0, gms, cms);
     std::printf("  gpu top5:");
     for (int k = 0; k < 5; ++k) std::printf(" %u(%.3f)", idx[k], lg[idx[k]]);
     std::printf("\n  cpu top5:");
     for (int k = 0; k < 5; ++k) std::printf(" %u(%.3f)", idx2[k], lc[idx2[k]]);
     std::printf("\n");
-    if (!top_eq || md > 0.1f) all_ok = false;
+    // The Vulkan graph uses compressed K4/V2 global KV (approximate relative to
+    // the fp32 CPU reference); require identical greedy argmax and high cosine.
+    if (!top_eq || cs < 0.999 || md > 3.0f) all_ok = false;
   }
-  std::printf("%s\n", all_ok ? "GRAPH PARITY PASS" : "GRAPH PARITY FAIL");
+  std::printf("%s\n", all_ok ? "GRAPH PARITY PASS (compressed-KV tolerance)" : "GRAPH PARITY FAIL");
   return all_ok ? 0 : 1;
 }
