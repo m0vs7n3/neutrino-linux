@@ -55,7 +55,7 @@ void main() {
     float qsum = reduce128(tid, qv * qv);
     float qfac = min(1.0, QK_CLIP / (sqrt(qsum) + 1e-6)) * log_sc;
     float qfinal = qv * qfac;
-    if ((pc.flags & 1u) != 0u) {
+    if ((pc.flags & 3u) == 3u) {
       qbuf[tid] = qfinal;
       barrier();
       for (uint len = 1u; len < 128u; len <<= 1) {
@@ -156,7 +156,8 @@ void main() {
   st[vs] = vs1; st[vs + 1u] = vs2; st[vs + 2u] = vcur;
   float kss = reduce128(tid, kout * kout);
   float kfac = min(1.0, QK_CLIP / (sqrt(kss) + 1e-6));
-  if (!is_global) {
+  bool do_comp = is_global && ((pc.flags & 2u) != 0u);
+  if (!do_comp) {
     barrier();
     kv[pc.cache_base_half + slot * 1024u + dim] = float16_t(kout * kfac);
     float vss = reduce128(tid, vout * vout);

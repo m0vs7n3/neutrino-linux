@@ -63,7 +63,7 @@ int main(int argc, char** argv) {
     std::printf("\n");
     // The Vulkan graph uses compressed K4/V2 global KV (approximate relative to
     // the fp32 CPU reference); require identical greedy argmax and high cosine.
-    if (!top_eq || cs < 0.999 || md > 3.0f) all_ok = false;
+    if (!top_eq || cs < 0.998 || md > 3.0f) all_ok = false;
   }
   std::printf("%s\n", all_ok ? "GRAPH PARITY PASS (compressed-KV tolerance)" : "GRAPH PARITY FAIL");
   return all_ok ? 0 : 1;

@@ -10,6 +10,7 @@ layout(std430, binding = 0) readonly buffer W { uint pay[]; };
 layout(std430, binding = 1) buffer S { uint s[]; };
 layout(std430, binding = 2) readonly buffer KV { float16_t kv[]; };
 layout(std430, binding = 3) buffer ST { float st[]; };
+layout(std430, binding = 5) readonly buffer SLUT { uvec2 lut2[]; };
 shared vec4 sx4[144];
 float ldf(uint off) { return uintBitsToFloat(s[off >> 2]); }
 float ldsh(uint off) { uint w = s[off >> 2]; return unpackHalf2x16((off & 2u) != 0u ? (w >> 16) : w).x; }
@@ -17,7 +18,7 @@ uint load16(uint byte_off) {
   uint w = pay[byte_off >> 2];
   return (w >> ((byte_off & 3u) * 8u)) & 0xffffu;
 }
-uvec2 lut_get(uint I) { uint u = 16u + I * 2u; return uvec2(s[u], s[u + 1u]); }
+uvec2 lut_get(uint I) { return lut2[8u + I]; }
 vec4 decode_r4(uint tile_base, uint rr) {
   uint slab8 = tile_base + 8u * 256u;
   uint win = (pay[((slab8) + rr * 8u + 4u) >> 2] & 0xffffu);

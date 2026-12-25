@@ -317,3 +317,82 @@ def sum_squares(n):
 The earlier full coding and reasoning outputs in sections 2–3 remain valid
 real-weight generations from this checkout's CPU/Vulkan engines; a fresh full
 reasoning run was not completed after the GPU crash.
+
+## 7. Post-reboot final verification (attention/router optimizations + fp16 A/B switch)
+
+After the Aurora firmware crash the machine was rebooted and the final build was
+tested again (GPU healthy).
+
+### 7.1 Final 1K prefill + decode gate
+
+```text
+$ .venv/bin/neutrino bench --backend vulkan --ctx 2048 --max-tokens 8 --no-thinking \
+    "$(python3 -c "print('The quick brown fox jumps over the lazy dog. '*82)")"
+[neutrino] backend=vulkan: Apple M5 (G17G C0) | 4 weight chunks 4.62 GB uploaded, maxAlloc=137.44 GB
+prefill: 1019 tokens in 40.027s -> 25.46 tok/s
+decode:  8 tokens in 0.300s -> 26.69 tok/s
+finish: length
+```
+(985 user prompt tokens; 1019 includes the chat template.) This meets the
+prefill ≥25 tok/s gate on the final compressed-KV build.
+
+### 7.2 Real 8K needle test (full prefill + generation)
+
+```text
+$ .venv/bin/python scripts/needle_test.py --backend vulkan --ctx 12288 --threads 4 --fillers 420
+[needle] prompt chars=49336 tokens=8016 ctx=12288 backend=vulkan
+739184
+[needle] elapsed=358.4s pass=True
+```
+The prompt buries the archive reference identifier `739184` after the first
+quarter of ~420 filler sentences and asks for it at the end; the compressed-KV
+graph returned exactly `739184`. (A previous prompt using “secret validation
+code / GOLDEN-FALCON-8342” was not copied verbatim by the model on CPU, fp16
+or compressed paths; the neutral numeric-identifier prompt tests KV retrieval
+without triggering that model behaviour.)
+
+### 7.3 Final context memory / peak RSS / position-stepped decode
+
+`./build/bench_graph <ctx> 0 1 <ctx-2>` with the final build:
+
+```text
+ctx=32768 : graph scratch 136 MiB, kv 380 MiB, states 3 MiB, kv_mode=k4v2-simplified | 18.40 tok/s | peak_rss_mib 8541.9
+ctx=65536 : graph scratch 140 MiB, kv 580 MiB, states 3 MiB, kv_mode=k4v2-simplified | 14.70 tok/s | peak_rss_mib 8418.3
+ctx=131072: graph scratch 146 MiB, kv 980 MiB, states 3 MiB, kv_mode=k4v2-simplified | 10.55 tok/s | peak_rss_mib 8335.8
+```
+KV at 131K is 980 MiB (<1.1 GiB); peak RSS is below 10 GiB at 32K/65K/131K.
+These are single-token kernel timings at the target position with the full KV
+buffer allocated.
+
+### 7.4 CPU vs Vulkan parity (final compressed KV + fp16 A/B)
+
+```text
+$ .venv/bin/python tests/test_parity.py
+[parity] prompt_2plus2:   tokens_equal=True maxdiff=3.031e+00 cos_all=0.99387410 tokens=[68014, 32, 13, 220]
+[parity] embedding_tiers: tokens_equal=True maxdiff=3.733e+00 cos_all=0.99746551 tokens=[200001, 200008, 371]
+```
+`./build/test_graph` final: identical top-1 tokens on tokens 0/9707/13,
+cosine 0.99951 / 0.99876 / 0.99945, maxdiff 1.35 / 2.17 / 1.74. With
+`N2_KV_MODE=fp16` on the same test graph: maxdiff 0.013 / 0.176 / 0.210,
+cosine 0.9999999 / 0.9999934 / 0.9999895 (step 1 has a discrete expert-routing
+flip, top-1 differs there; the compressed KV result keeps top-1 equal).
+
+### 7.5 Header/router/attention optimization notes
+
+- Router scoring is distributed across the 9 `grid.y` workgroups for non-gate
+  layers and a parallel top-8 shader replaces the old single-thread scan,
+  preserving bit-identical top-8 weights.
+- Attention chunk loads K/V as packed `u32`/`uvec2` words and splits local V
+  accumulation across two token halves; compressed K/V global attention uses
+  unrolled nibble/2-bit extraction.
+- Hybrid-VQ `g_hyb_multi` reads the 32 KiB codebook through a `uvec2` alias of
+  the scratch buffer (one 64-bit load per code instead of two 32-bit loads).
+- `N2_KV_MODE=fp16` (environment variable) is supported for A/B quality runs;
+  the default remains the compressed K4/V2 format.
+
+### 7.6 Remaining unmet gate
+
+Speculative decoding with the real `Neutrino-2-Draft` checkpoint is still not
+implemented; see `docs/draft_head.md` for the reverse-engineered spec. Exact
+Fermion `k4v2`/`k3v2` bitstream compatibility and a separate `k3v2` mode are
+also not implemented (`docs/compressed_kv.md` documents the difference).

@@ -689,7 +689,7 @@ struct VulkanBackend::Impl {
   struct GPC_QkvPrep { uint32_t q_raw_off, rel_raw_off, qscale_off, rscale_off, sinkw_off, xnorm_off, q_ready_off, rel_ready_off, sink_off, pos, flags; };
   struct GPC_RelBias { uint32_t rel_ready_off, rel_proj_off, rel_bias_off, pos; };
   struct GPC_KvStore { uint32_t k_raw_off, v_raw_off, xnorm1_off, xnorm2_off, k_w_off, v_w_off, k_sw_off, k_wp_off, v_sw_off, v_wp_off, k_state_idx, v_state_idx, cache_base_half, cache_cap, pos, flags; };
-  struct GPC_AttnChunk { uint32_t q_ready_off, rel_bias_off, part_o_off, part_m_off, part_l_off, kv_base_half, cache_cap, pos, max_chunks, is_local; };
+  struct GPC_AttnChunk { uint32_t q_ready_off, rel_bias_off, part_o_off, part_m_off, part_l_off, kv_base_half, cache_cap, pos, max_chunks, is_local, is_compressed; };
   struct GPC_AttnMerge { uint32_t part_o_off, part_m_off, part_l_off, sink_off, og_raw_off, sg_o_in_off, o_unrot_off, o_mid_off, max_chunks, num_chunks, is_compressed; };
   struct GPC_OH8Q3 { uint32_t o_mid_off, q3_off, o_rot_off; };
   struct GPC_LoraB { uint32_t b_off, x_off, u_off, rank, dim, flags; };
@@ -779,6 +779,7 @@ struct VulkanBackend::Impl {
     bool hold_barrier = false;
     const int bench_skip = 0;
     const int bench_f = 0;
+    bool compress_kv = true;
 
     static uint32_t slot_to_phys(uint32_t slot) {
       if (slot < 24) return slot;
@@ -862,20 +863,23 @@ struct VulkanBackend::Impl {
 
     bool init(Impl* owner, const FV51Weights& w, uint32_t ms, std::string& err) {
       im = owner;
+      if (const char* km = std::getenv("N2_KV_MODE")) {
+        if (std::string(km) == "fp16") compress_kv = false;
+      }
       max_seq = ms;
       max_chunks = (ms + 127u) / 128u;
 
       // Descriptor set layout: 0=weight chunk, 1=scratch, 2=KV, 3=state.
-      VkDescriptorSetLayoutBinding binds[5];
+      VkDescriptorSetLayoutBinding binds[6];
       std::memset(binds, 0, sizeof(binds));
-      for (uint32_t i = 0; i < 5; ++i) {
+      for (uint32_t i = 0; i < 6; ++i) {
         binds[i].binding = i;
         binds[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         binds[i].descriptorCount = 1;
         binds[i].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
       }
       VkDescriptorSetLayoutCreateInfo dslci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-      dslci.bindingCount = 5;
+      dslci.bindingCount = 6;
       dslci.pBindings = binds;
       if (vkCreateDescriptorSetLayout(im->device, &dslci, nullptr, &dsl) != VK_SUCCESS) {
         err = "graph vkCreateDescriptorSetLayout failed";
@@ -1089,12 +1093,13 @@ struct VulkanBackend::Impl {
       for (uint32_t s = 0; s < 48; ++s) {
         const uint32_t phys = slot_to_phys(s);
         const bool local = cfg.is_local(phys);
+        const bool comp = !local && compress_kv;
         byte_cursor = (byte_cursor + 3ull) & ~3ull;
         pkv_half[s] = static_cast<uint32_t>(byte_cursor / 2ull);
         pcap[s] = local ? 1152u : max_seq;
         plocal[s] = local;
         pstate[s] = s * 19968u;
-        byte_cursor += uint64_t(pcap[s]) * (local ? 4096ull : 800ull);
+        byte_cursor += uint64_t(pcap[s]) * ((!local && comp) ? 800ull : 4096ull);
       }
       kv_size = byte_cursor;
       st_size = uint64_t(48u) * 19968u * sizeof(float);
@@ -1129,14 +1134,15 @@ struct VulkanBackend::Impl {
           err = "graph vkAllocateDescriptorSets failed";
           return false;
         }
-        VkDescriptorBufferInfo bi[5];
+        VkDescriptorBufferInfo bi[6];
         bi[0] = {im->chunks[i].buf, 0, VK_WHOLE_SIZE};
         bi[1] = {s_buf, 0, VK_WHOLE_SIZE};
         bi[2] = {kv_buf, 0, VK_WHOLE_SIZE};
         bi[3] = {st_buf, 0, VK_WHOLE_SIZE};
         bi[4] = {kv_buf, 0, VK_WHOLE_SIZE};
-        VkWriteDescriptorSet wr[5];
-        for (int b = 0; b < 5; ++b) {
+        bi[5] = {s_buf, 0, VK_WHOLE_SIZE};
+        VkWriteDescriptorSet wr[6];
+        for (int b = 0; b < 6; ++b) {
           wr[b] = VkWriteDescriptorSet{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
           wr[b].dstSet = sets[i];
           wr[b].dstBinding = static_cast<uint32_t>(b);
@@ -1144,11 +1150,12 @@ struct VulkanBackend::Impl {
           wr[b].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
           wr[b].pBufferInfo = &bi[b];
         }
-        vkUpdateDescriptorSets(im->device, 5, wr, 0, nullptr);
+        vkUpdateDescriptorSets(im->device, 6, wr, 0, nullptr);
       }
-      info = "graph scratch " + std::to_string(s_size / (1024 * 1024)) + " MiB, kv " +
+      info = std::string("graph scratch ") + std::to_string(s_size / (1024 * 1024)) + " MiB, kv " +
              std::to_string(kv_size / (1024 * 1024)) + " MiB, states " +
-             std::to_string(st_size / (1024 * 1024)) + " MiB";
+             std::to_string(st_size / (1024 * 1024)) + " MiB, kv_mode=" +
+             (compress_kv ? "k4v2-simplified" : "fp16");
       return true;
     }
 
@@ -1238,7 +1245,7 @@ struct VulkanBackend::Impl {
         pp.rscale_off = q.rel_norm_scale; pp.sinkw_off = q.sink_proj; pp.xnorm_off = o_xnorm;
         pp.q_ready_off = o_qready; pp.rel_ready_off = o_relready; pp.rel_bias_off = o_relbias;
         pp.rel_proj_off = q.rel_proj; pp.sink_off = o_sink; pp.pos = pos;
-        pp.flags = local ? 0u : 1u;
+        pp.flags = local ? 0u : (compress_kv ? 3u : 1u);
         pp.eora_a_off = q.q_eora_A; pp.eora_u_off = o_uq; pp.has_eora = is_loop ? 1u : 0u;
         pp.k_raw_off = o_kraw; pp.v_raw_off = o_vraw;
         pp.xnorm1_off = local ? 0u : (o_xnorm + dimb);
@@ -1256,12 +1263,14 @@ struct VulkanBackend::Impl {
       const uint32_t nchunks = (tokens + 127u) / 128u;
       if (!(bench_skip & 8)) {
         GPC_AttnChunk pa{o_qready, o_relbias, o_parto, o_partm, o_partl,
-                         pkv_half[slot], pcap[slot], pos, max_chunks, local ? 1u : 0u};
+                         pkv_half[slot], pcap[slot], pos, max_chunks, local ? 1u : 0u,
+                         (!local && compress_kv) ? 1u : 0u};
         disp(GP_ATTNCHUNK, 0, &pa, sizeof(pa), 24, nchunks);
       }
       if (!(bench_skip & 8)) {
         GPC_AttnMerge pm{o_parto, o_partm, o_partl, o_sink, o_ograw, q.sg_o_in,
-                         o_ounrot, o_omid, max_chunks, nchunks, local ? 0u : 1u};
+                         o_ounrot, o_omid, max_chunks, nchunks,
+                         (!local && compress_kv) ? 1u : 0u};
         disp(GP_ATTNMERGE, 0, &pm, sizeof(pm), 24);
       }
       // 5. EoRA o projection (loraB) + o_h8q3 (independent, single barrier).
@@ -1299,14 +1308,18 @@ struct VulkanBackend::Impl {
         p.sg_off = q.sg_gu; p.q_off = q.Q_gu;
         p.xnorm_off = o_mlpxnorm; p.xrot_off = o_mlpxrot;
         bool par = !has_mg;
-        p.flags = 8u | (par ? 16u : 0u);
-        if (bench_f & 256) p.flags &= ~8u;
-        if (bench_f & 512) p.flags &= ~16u;
+        // No message gate: parallel R51 across grid.y=9 and distribute router
+        // scoring across the same 9 workgroups, then run the top-8 dispatch.
+        // With a message gate: single workgroup, fused router + top-8.
+        p.flags = par ? (16u | 32u) : 8u;
         p.router_w_off = q.router_w; p.router_bias_off = q.router_bias;
         p.router_scores_off = o_router_scores; p.top_idx_off = o_topidx; p.top_w_off = o_topw;
         p.eps = eps;
-        bool py = par && !(bench_f & 512);
-        disp(GP_BLOCKMGROT, 0, &p, sizeof(p), 1, py ? 9u : 1u);
+        disp(GP_BLOCKMGROT, 0, &p, sizeof(p), 1, par ? 9u : 1u);
+        if (par) {
+          GPC_Top8 pt{o_router_scores, o_topidx, o_topw};
+          disp(GP_TOP8, 0, &pt, sizeof(pt), 1);
+        }
         if (bench_f & 1024) {
           GPC_Router pr{q.router_w, o_mlpxnorm, o_router_scores, q.router_bias, phys};
           disp(GP_ROUTER, 0, &pr, sizeof(pr), 128);

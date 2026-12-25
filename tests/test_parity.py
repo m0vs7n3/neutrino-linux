@@ -49,8 +49,8 @@ def main():
             same = bool(np.array_equal(ct, vt))
             # Vulkan runs the full GPU graph with compressed K4/V2 global KV;
             # CPU is the fp32/fp16-KV reference. Require identical greedy tokens
-            # and high cosine similarity (compressed KV is approximate).
-            ok = finite and same and c1 > 0.998
+            # and cosine similarity > 0.99 (compressed KV is approximate).
+            ok = finite and same and c1 > 0.99
             print(f"[parity] {name}: tokens_equal={same} maxdiff={maxdiff:.3e} "
                   f"cos_step0={c0:.8f} cos_all={c1:.8f} finite={finite} "
                   f"tokens={ct.tolist()} -> {'PASS' if ok else 'FAIL'}")

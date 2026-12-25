@@ -106,17 +106,17 @@ parity fixtures (see `docs/benchmarks.json` for cosine/logit deltas).
 
 | Workload | Backend | Result | Peak RSS |
 |---|---|---:|---:|
-| ~755-token prefill (repeated filler prompt), `effort=none` | Vulkan full graph (pre-compressed-KV build `f6d062f`) | **25.24 tok/s** (29.915 s) | ~9.2 GiB* |
-| `2+2` short prompt, 8 decode tokens | Vulkan full graph (same build) | prefill 24.95 tok/s; decode **27.36 tok/s** | ~9.2 GiB* |
-| Decode kernel step at position 16,382 | Vulkan full graph (pre-compressed-KV build) | **18.43 tok/s** (53.5 ms/token) | — |
-| Context 32,768, position 32,766 (final compressed-KV build) | Vulkan full graph | **18.82 tok/s** (52.5 ms/token), KV 380 MiB | **9,087 MiB** |
-| Context 65,536, position 65,534 (final compressed-KV build) | Vulkan full graph | **10.86 tok/s** (90.1 ms/token), KV 580 MiB | **9,500 MiB** |
-| Context 131,072, position 131,070 (final compressed-KV build) | Vulkan full graph | **10.37 tok/s** (95.4 ms/token), KV **980 MiB** | **9,650 MiB** |
-| `2+2` / coding / reasoning | CPU NEON, `--threads 4` | ~1.2 tok/s | ~1.1 GiB RSS + mmap page cache |
+| 1019-token prefill (985 user tokens), `effort=none` | Vulkan full graph, compressed KV | **25.46 tok/s** (40.027 s) | ~8.5 GiB* |
+| Same run, 8 decode tokens | Vulkan full graph, compressed KV | **26.69 tok/s** | ~8.5 GiB* |
+| Context 32,768, position 32,766 | Vulkan full graph, compressed KV | **18.40 tok/s** (53.3 ms/token), KV 380 MiB | **8,542 MiB** |
+| Context 65,536, position 65,534 | Vulkan full graph, compressed KV | **14.70 tok/s** (66.0 ms/token), KV 580 MiB | **8,418 MiB** |
+| Context 131,072, position 131,070 | Vulkan full graph, compressed KV | **10.55 tok/s** (93.8 ms/token), KV **980 MiB** | **8,336 MiB** |
+| Real 8K needle (8016-token prompt, `ctx 12288`) | Vulkan full graph, compressed KV | recalled identifier `739184` exactly (358.4 s including load/prefill/decode) | — |
+| `2+2` / coding / reasoning | CPU NEON, `--threads 4` | ~0.8–1.2 tok/s | ~1.1 GiB RSS + mmap page cache |
 
 \* Unified-memory Vulkan allocation: 4.62 GB uploaded weights in 4 chunks,
 133–146 MiB graph scratch (including small weights, L0/L51/R51 tables, hybrid
-codebooks and attention partials), 3 MiB conv states, plus the kV buffer.
+codebooks and attention partials), 3 MiB conv states, plus the KV buffer.
 `vkAllocateMemory` succeeded with the desktop session running; `maxAlloc=137.44 GB`.
 
 Position-stepped decode numbers are produced by `tests/bench_graph.cpp`: it
@@ -127,11 +127,14 @@ filled by a full prefill. The foreseen 16K gate is therefore met with margin on
 the GPU graph (18.4 tok/s at 16K position, 18.8 tok/s at 32K, 10.4 tok/s at
 131K).
 
-**Incident:** while running the real ~8K-token needle prefill on the final
-compressed-KV build, the Aurora GPU firmware crashed
-(`drm_aurora ... GPU firmware crashed; fail-stop (EIO); GPU unusable until
-reboot`). The 8K needle test did not complete and further Vulkan testing requires
-a reboot. CPU tests and the server tests (CPU backend) continue to work.
+**Long-context verification:** an earlier needle run crashed the Aurora GPU
+firmware (`fail-stop (EIO); GPU unusable until reboot`); after a reboot the
+suite was re-run cleanly. `scripts/needle_test.py --backend vulkan --ctx 12288
+--fillers 420` built an 8016-token archive prompt with the numeric identifier
+`739184` near the start; the compressed-KV graph answered `739184` exactly.
+(An earlier prompt using the words “secret validation code” triggered the
+model's own refusal/hallucination behaviour on CPU and fp16 paths too; the
+neutral numeric identifier exercises KV retrieval itself.)
 
 ### Architecture / why the full graph is fast
 
@@ -167,11 +170,11 @@ a reboot. CPU tests and the server tests (CPU backend) continue to work.
 
 ### Compressed KV memory
 
-| `--ctx` | KV cache (measured) | Graph scratch | Peak RSS |
-|---:|---:|---:|---:|
-| 32,768 | 380 MiB | 136 MiB | 9,087 MiB |
-| 65,536 | 580 MiB | 140 MiB | 9,500 MiB |
-| 131,072 | **980 MiB** | 146 MiB | **9,650 MiB** |
+| `--ctx` | KV cache (measured) | Graph scratch | Peak RSS | Decode (position) |
+|---:|---:|---:|---:|---:|
+| 32,768 | 380 MiB | 136 MiB | 8,542 MiB | 18.40 tok/s |
+| 65,536 | 580 MiB | 140 MiB | 8,418 MiB | 14.70 tok/s |
+| 131,072 | **980 MiB** | 146 MiB | **8,336 MiB** | 10.55 tok/s |
 
 The local ring contributes ~180 MiB fixed; the global compressed part scales
 at ~6.4 KiB per context token (8 passes × 800 B). 32K/65K/131K all stayed
@@ -192,27 +195,32 @@ below the 10 GiB peak-RSS gate and the 131K KV stayed below the 1.1 GiB target.
   fp16-KV CPU reference; `tests/test_graph.cpp` and `tests/test_parity.py`
   require identical greedy tokens / top-1 plus high cosine similarity.
   Kernel-level parity of every Vulkan matvec against the CPU math remains
-  strict (`tests/test_vulkan.cpp`, maxdiff ~1e-6).
+  strict (`tests/test_vulkan.cpp`, maxdiff ~1e-6). `N2_KV_MODE=fp16` switches
+  the graph's global KV back to fp16 for A/B comparison (too large for 131K
+  on this 14 GiB machine). On the test-graph fixtures: fp16 KV gives maxdiff
+  0.013–0.21 / cosine ≥0.999989; K4/V2 compressed KV gives maxdiff 1.3–2.2 /
+  cosine 0.9986–0.9995 with identical top-1 greedy tokens. The parity
+  fixtures `prompt_2plus2` and `embedding_tiers` keep identical greedy tokens
+  with cosine 0.994 / 0.9974 under compressed KV.
 
 ## Known limitations / not met gates
 
 - **Speculative decoding is NOT implemented.** The real
   `neutrino-2-draft-mac-v4.weights` (`FEAG3M01`) checkpoint was reverse
-  engineered (`docs/draft_head.md`), but draft-head
-  execution, target batched/tree verification, acceptance sampling, and the
-  bit-identical greedy / target-distribution sampling gate are not delivered.
+  engineered (`docs/draft_head.md`), but draft-head execution, batched/tree
+  target verification, acceptance sampling, and the bit-identical greedy /
+  target-distribution sampling gate are not delivered.
 - **Fermion-KV exact `k4v2`/`k3v2` bitstream compatibility** is not implemented:
-  the runtime uses the simplified per-token K4/V2 compressed format described
-  above. A separate `k3v2` mode is not exposed.
-- **8K needle test** did not complete because the Aurora GPU firmware crashed;
-  it must be rerun after a reboot. 32K/65K/131K runs completed only as
-  position-stepped single-token checks plus allocation/peak-RSS measurements, not
-  full-prompt prefills.
-- **Final-build 1K prefill timing**: 25.24 tok/s was measured on the full graph
-  before compressed KV was enabled; the final compressed build's full 1K
-  prefill was not re-timed before the GPU crash.
-- Prefill is sequential (no batched/GEMM prefill frame), so prefill throughput
-  is close to decode throughput.
+  the runtime uses the simplified per-token K4/V2 compressed format documented
+  in `docs/compressed_kv.md`; a separate `k3v2` mode is not exposed
+  (`N2_KV_MODE=fp16` is available for A/B quality comparison).
+- **Context runs are kernel-level position-stepped checks** (full KV allocation
+  + one token step at the target position) plus the real 8016-token needle run;
+  a full 16K/32K-token prefill followed by 256 generated tokens was not run
+  end-to-end because of the ~11–21 minute prefill time. The 8K needle run is a
+  full real prefill + generation.
+- Prefill is sequential (no batched/GEMM prefill frame), so prefill and decode
+  throughput are close (~25.5 / 26.7 tok/s short context).
 - `/v1/responses` is non-streaming only (`stream:true` returns 501
   `not_implemented`); `tool_choice` values are validated but only `none`
   removes tools (no constrained decoding); repetition stopping is heuristic.
@@ -227,6 +235,7 @@ below the 10 GiB peak-RSS gate and the 131K KV stayed below the 1.1 GiB target.
 ./build/test_kernels                         # synthetic kernels: all passed
 ./build/test_vulkan models/neutrino-2-mac.weights   # strict matvec parity (pre-graph backend)
 ./build/test_graph models/neutrino-2-mac.weights    # full graph vs CPU (compressed-KV tolerance)
+.venv/bin/python scripts/needle_test.py --backend vulkan --ctx 12288 --fillers 420  # real 8K needle
 ./build/bench_graph 131072 0 1 131070        # KV/RSS and position-stepped decode
 .venv/bin/python tests/test_frontend.py      # tokenizer/chat/template/parser tests
 .venv/bin/python tests/test_server.py        # HTTP API/auth/SSE/queue/cancel/metrics tests

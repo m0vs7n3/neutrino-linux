@@ -5,7 +5,7 @@
 layout(local_size_x = 128) in;
 layout(push_constant) uniform PC {
   uint q_ready_off, rel_bias_off, part_o_off, part_m_off, part_l_off;
-  uint kv_base_half, cache_cap, pos, max_chunks, is_local;
+  uint kv_base_half, cache_cap, pos, max_chunks, is_local, is_compressed;
 } pc;
 layout(std430, binding = 0) readonly buffer W { uint w[]; };
 layout(std430, binding = 1) buffer S { uint s[]; };
@@ -25,6 +25,7 @@ void main() {
   uint chunk = gl_WorkGroupID.y;
   uint pos = pc.pos;
   bool local = pc.is_local != 0u;
+  bool comp = pc.is_compressed != 0u;
   uint win_start = local ? (pos >= 1023u ? pos - 1023u : 0u) : 0u;
   uint chunk_start = win_start + chunk * 128u;
   if (chunk_start >= pos + 1u) return;
@@ -37,18 +38,24 @@ void main() {
   float score = -1.0e30;
   if (valid) {
     float dot = 0.0;
-    if (local) {
-      uint slot = tok % 1152u;
-      uint kb = pc.kv_base_half + slot * 1024u + hkv * 128u;
-      for (uint d = 0; d < 128u; ++d) dot += qsh[d] * float(kv[kb + d]);
+    if (!comp) {
+      uint slot = local ? (tok % 1152u) : tok;
+      uint kw = (pc.kv_base_half >> 1) + slot * 512u + hkv * 64u;
+      for (uint w = 0; w < 64u; ++w) {
+        vec2 kh = unpackHalf2x16(kvp[kw + w]);
+        dot += qsh[w * 2u] * kh.x + qsh[w * 2u + 1u] * kh.y;
+      }
     } else {
       uint wbase = (pc.kv_base_half >> 1) + tok * 200u;
       uint kw = wbase + hkv * 16u;
       uint sw = kvp[wbase + 192u + hkv];
       float ks = unpackHalf2x16(sw).x;
-      for (uint d = 0; d < 128u; ++d) {
-        uint code = (kvp[kw + (d >> 3)] >> ((d & 7u) * 4u)) & 15u;
-        dot += qsh[d] * (LM4[code] * ks);
+      for (uint w = 0; w < 16u; ++w) {
+        uint word = kvp[kw + w];
+        for (uint j = 0; j < 8u; ++j) {
+          uint code = (word >> (j * 4u)) & 15u;
+          dot += qsh[w * 8u + j] * (LM4[code] * ks);
+        }
       }
     }
     score = dot * 0.08838834764831845;
@@ -81,27 +88,39 @@ void main() {
   uint d = tid;
   uint vb_base = pc.kv_base_half + pc.cache_cap * 1024u;
   uint jmax = end - chunk_start;
-  if (local) {
-    for (uint j = 0; j < jmax; ++j) {
+  if (!comp) {
+    uint hf = tid >> 6;
+    uint qq = tid & 63u;
+    uint vbw = (pc.kv_base_half >> 1) + pc.cache_cap * 512u + hkv * 64u + qq;
+    uint mid = jmax >> 1;
+    uint j0 = (hf == 0u) ? 0u : mid;
+    uint j1 = (hf == 0u) ? mid : jmax;
+    float a0 = 0.0, a1 = 0.0;
+    for (uint j = j0; j < j1; ++j) {
+      uint tj = chunk_start + j;
+      uint slot = local ? (tj % 1152u) : tj;
+      vec2 vv = unpackHalf2x16(kvp[vbw + slot * 512u]);
       float wj = sw[j];
-      if (wj > 0.0) {
-        uint tj = chunk_start + j;
-        uint slot = tj % 1152u;
-        acc += wj * float(kv[vb_base + slot * 1024u + hkv * 128u + d]);
-      }
+      a0 += wj * vv.x;
+      a1 += wj * vv.y;
     }
+    if (hf == 0u) { sc[qq * 2u] = a0; sc[qq * 2u + 1u] = a1; }
+    else { red[qq * 2u] = a0; red[qq * 2u + 1u] = a1; }
+    barrier();
+    uint q2 = tid >> 1;
+    uint k2 = tid & 1u;
+    float s0 = (k2 == 0u) ? sc[q2 * 2u] : sc[q2 * 2u + 1u];
+    float s1 = (k2 == 0u) ? red[q2 * 2u] : red[q2 * 2u + 1u];
+    acc = s0 + s1;
   } else {
     for (uint j = 0; j < jmax; ++j) {
-      float wj = sw[j];
-      if (wj > 0.0) {
-        uint tj = chunk_start + j;
-        uint wbase = (pc.kv_base_half >> 1) + tj * 200u;
-        uint swj = kvp[wbase + 192u + hkv];
-        float vs = unpackHalf2x16(swj).y;
-        uint word = kvp[wbase + 128u + hkv * 8u + (d >> 4)];
-        uint code = (word >> ((d & 15u) * 2u)) & 3u;
-        acc += wj * vs * LM2[code];
-      }
+      uint tj = chunk_start + j;
+      uint wbase = (pc.kv_base_half >> 1) + tj * 200u;
+      uint swj = kvp[wbase + 192u + hkv];
+      float vs = unpackHalf2x16(swj).y;
+      uint word = kvp[wbase + 128u + hkv * 8u + (d >> 4)];
+      uint code = (word >> ((d & 15u) * 2u)) & 3u;
+      acc += sw[j] * vs * LM2[code];
     }
   }
   uint oidx = (h * pc.max_chunks + chunk) * 128u + d;
