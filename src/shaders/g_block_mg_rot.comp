@@ -1,0 +1,264 @@
+#version 450
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+// Fused: block-attention residual (+ optional message gate) + RMSNorm + R51 rotation
+// (+ optional router scoring and top-8 selection). One workgroup per channel.
+layout(local_size_x = 256) in;
+layout(push_constant) uniform PC {
+  uint bs_off, partial_off, query_off, base_row, n_rows, is_phys0;
+  uint has_mg, msg_base_off;
+  uint mg_down0, mg_down1, mg_down2, mg_forget0, mg_forget1, mg_forget2, mg_msg0, mg_msg1, mg_msg2;
+  uint ln_w0, ln_w1, ln_w2, sg_off, q_off, xnorm_off, xrot_off;
+  uint flags, router_w_off, router_bias_off, router_scores_off, top_idx_off, top_w_off;
+  float eps;
+} pc;
+layout(std430, binding = 0) readonly buffer W { uint w[]; };
+layout(std430, binding = 1) buffer S { uint s[]; };
+layout(std430, binding = 2) buffer KV { float16_t kv[]; };
+layout(std430, binding = 3) buffer ST { float st[]; };
+shared float hbuf[2304];
+shared float xn[2304];
+shared float buf[256];
+shared float red[256];
+shared float zsh[64];
+shared float inv_rms[6];
+shared float probs[6];
+shared float logits[6];
+shared float sc_raw[128];
+shared float sc_bias[128];
+float ldf(uint off) { return uintBitsToFloat(s[off >> 2]); }
+float ldsh(uint off) { uint w0 = s[off >> 2]; return unpackHalf2x16((off & 2u) != 0u ? (w0 >> 16) : w0).x; }
+float r16(float x) { return unpackHalf2x16(packHalf2x16(vec2(x, 0.0))).x; }
+float reduce256(uint tid, float v) {
+  red[tid] = v; barrier();
+  for (uint stp = 128u; stp > 0u; stp >>= 1) { if (tid < stp) red[tid] += red[tid + stp]; barrier(); }
+  float r = red[0];
+  barrier();
+  return r;
+}
+void main() {
+  uint tid = gl_LocalInvocationID.x;
+  uint c = gl_WorkGroupID.x;
+  const uint dim = 2304u;
+  const uint dimb = dim * 4u;
+
+  // 1. Block attention residual (or phys0 copy of partial).
+  if (pc.is_phys0 != 0u) {
+    for (uint i = tid; i < dim; i += 256u) hbuf[i] = ldf(pc.partial_off + i * 4u);
+    barrier();
+  } else {
+    uint nc = pc.n_rows + 1u;
+    for (uint k = 0; k < nc; ++k) {
+      uint cand = (k < pc.n_rows) ? (pc.bs_off + (pc.base_row + k) * dimb) : pc.partial_off;
+      float sq = 0.0;
+      for (uint i = tid; i < dim; i += 256u) { float v = ldf(cand + i * 4u); sq += v * v; }
+      float r = reduce256(tid, sq);
+      if (tid == 0u) inv_rms[k] = 1.0 / sqrt(r / float(dim) + pc.eps);
+      barrier();
+    }
+    uint qoff = pc.query_off + (((pc.flags & 1u) != 0u) ? 0u : c * dimb);
+    for (uint k = 0; k < nc; ++k) {
+      uint cand = (k < pc.n_rows) ? (pc.bs_off + (pc.base_row + k) * dimb) : pc.partial_off;
+      float dot = 0.0;
+      for (uint i = tid; i < dim; i += 256u) dot += ldf(qoff + i * 4u) * ldf(cand + i * 4u);
+      float r = reduce256(tid, dot);
+      if (tid == 0u) logits[k] = r * inv_rms[k] * 0.020833333333333332;
+      barrier();
+    }
+    if (tid == 0u) {
+      float mx = logits[0];
+      for (uint k = 1u; k < nc; ++k) mx = max(mx, logits[k]);
+      float denom = 0.0;
+      for (uint k = 0u; k < nc; ++k) { probs[k] = exp(logits[k] - mx); denom += probs[k]; }
+      for (uint k = 0u; k < nc; ++k) probs[k] /= denom;
+    }
+    barrier();
+    for (uint i = tid; i < dim; i += 256u) {
+      float acc = 0.0;
+      for (uint k = 0; k < nc; ++k) {
+        uint cand = (k < pc.n_rows) ? (pc.bs_off + (pc.base_row + k) * dimb) : pc.partial_off;
+        acc += probs[k] * ldf(cand + i * 4u) * inv_rms[k];
+      }
+      hbuf[i] = acc;
+    }
+    barrier();
+  }
+
+  // 2. Optional message gate.
+  if (pc.has_mg != 0u) {
+    uint dn = (c == 0u) ? pc.mg_down0 : ((c == 1u) ? pc.mg_down1 : pc.mg_down2);
+    uint fgo = (c == 0u) ? pc.mg_forget0 : ((c == 1u) ? pc.mg_forget1 : pc.mg_forget2);
+    uint mgo = (c == 0u) ? pc.mg_msg0 : ((c == 1u) ? pc.mg_msg1 : pc.mg_msg2);
+    uint msg_off = pc.msg_base_off + c * dimb;
+    float sh = 0.0, sm = 0.0;
+    for (uint i = tid; i < dim; i += 256u) {
+      float h = hbuf[i];
+      float m = ldf(msg_off + i * 4u);
+      sh += h * h; sm += m * m;
+    }
+    float rh = reduce256(tid, sh);
+    float rm = reduce256(tid, sm);
+    float invh = 1.0 / sqrt(rh / float(dim) + pc.eps);
+    float invm = 1.0 / sqrt(rm / float(dim) + pc.eps);
+    uint row = tid >> 2;
+    uint lane = tid & 3u;
+    float acc = 0.0;
+    uint start = lane * 576u;
+    uint base = dn + row * (2u * dim) * 2u;
+    for (uint i = start; i < start + 576u; ++i) {
+      acc += ldsh(base + i * 2u) * r16(hbuf[i] * invh);
+      acc += ldsh(base + (dim + i) * 2u) * r16(ldf(msg_off + i * 4u) * invm);
+    }
+    red[tid] = acc;
+    barrier();
+    if (tid < 64u) {
+      float z = red[tid * 4u] + red[tid * 4u + 1u] + red[tid * 4u + 2u] + red[tid * 4u + 3u];
+      zsh[tid] = r16(z);
+    }
+    barrier();
+    for (uint i = tid; i < dim; i += 256u) {
+      float fg = 0.0, mgv = 0.0;
+      for (uint j = 0; j < 64u; ++j) {
+        float z = zsh[j];
+        fg += ldsh(fgo + (i * 64u + j) * 2u) * z;
+        mgv += ldsh(mgo + (i * 64u + j) * 2u) * z;
+      }
+      float fgt = tanh(r16(fg));
+      float mgt = tanh(r16(mgv));
+      hbuf[i] = (1.0 - fgt) * hbuf[i] + mgt * ldf(msg_off + i * 4u);
+    }
+    barrier();
+  }
+
+  // 3. RMSNorm.
+  uint ln_off = (c == 0u) ? pc.ln_w0 : ((c == 1u) ? pc.ln_w1 : pc.ln_w2);
+  float sq = 0.0;
+  for (uint i = tid; i < dim; i += 256u) { float v = hbuf[i]; sq += v * v; }
+  float rsq = reduce256(tid, sq);
+  float inv = 1.0 / sqrt(rsq / float(dim) + pc.eps);
+  bool store_xn = ((pc.flags & 16u) == 0u) || (gl_WorkGroupID.y == 0u);
+  for (uint i = tid; i < dim; i += 256u) {
+    float v = hbuf[i] * inv * ldf(ln_off + i * 4u);
+    xn[i] = v;
+    hbuf[i] = r16(v);
+    if (store_xn) s[(pc.xnorm_off >> 2) + c * dim + i] = floatBitsToUint(v);
+  }
+  barrier();
+
+  // 4. R51 rotation (9 blocks of 256).
+  uint out_base = pc.xrot_off + c * dimb;
+  uint b_start = 0u, b_end = 9u;
+  if ((pc.flags & 16u) != 0u) { b_start = gl_WorkGroupID.y; b_end = b_start + 1u; }
+  for (uint b = b_start; b < b_end; ++b) {
+    float y = 0.0;
+    for (uint k = 0; k < 9u; ++k) {
+      uint idx = k * 256u + tid;
+      float sg = ldf(pc.sg_off + idx * 4u);
+      float q = ldf(pc.q_off + (b * 9u + k) * 4u);
+      y += q * (sg * xn[idx]);
+    }
+    buf[tid] = y;
+    barrier();
+    for (uint len = 1u; len < 256u; len <<= 1) {
+      float a = buf[tid];
+      float p = buf[tid ^ len];
+      float v = ((tid & len) == 0u) ? (a + p) : (p - a);
+      barrier();
+      buf[tid] = v;
+      barrier();
+    }
+    float r = r16(buf[tid] * 0.0625);
+    s[(out_base >> 2) + b * 256u + tid] = floatBitsToUint(r);
+    barrier();
+  }
+
+  // 4b. Distributed router scoring across WorkGroupID.y (grid y=9).
+  if ((pc.flags & 32u) != 0u) {
+    uint sg = tid >> 5;
+    uint lane = tid & 31u;
+    uint y = gl_WorkGroupID.y;
+    for (uint rnd = 0; rnd < 2u; ++rnd) {
+      uint e = y + 9u * (rnd * 8u + sg);
+      if (e < 128u) {
+        float acc = 0.0;
+        uint rowb = pc.router_w_off + e * 2304u * 2u;
+        for (uint it = 0; it < 9u; ++it) {
+          uint ih = it * 256u + lane * 8u;
+          uint b = rowb + ih * 2u;
+          uint w0 = s[b >> 2], w1 = s[(b >> 2) + 1u], w2 = s[(b >> 2) + 2u], w3 = s[(b >> 2) + 3u];
+          acc += dot(unpackHalf2x16(w0), vec2(hbuf[ih], hbuf[ih + 1u]));
+          acc += dot(unpackHalf2x16(w1), vec2(hbuf[ih + 2u], hbuf[ih + 3u]));
+          acc += dot(unpackHalf2x16(w2), vec2(hbuf[ih + 4u], hbuf[ih + 5u]));
+          acc += dot(unpackHalf2x16(w3), vec2(hbuf[ih + 6u], hbuf[ih + 7u]));
+        }
+        float total = subgroupAdd(acc);
+        if (lane == 0u) {
+          float sc = r16(total);
+          float sig = 1.0 / (1.0 + exp(-sc));
+          float bias = ldf(pc.router_bias_off + e * 4u);
+          sc_raw[e] = sig;
+          sc_bias[e] = sig + bias;
+          s[(pc.router_scores_off >> 2) + e * 2u] = floatBitsToUint(sig);
+          s[(pc.router_scores_off >> 2) + e * 2u + 1u] = floatBitsToUint(sig + bias);
+        }
+      }
+    }
+    return;
+  }
+
+  // 5. Optional router scoring + top-8 (subgroup-coalesced).
+  if ((pc.flags & 8u) != 0u && ((pc.flags & 16u) == 0u || gl_WorkGroupID.y == 0u)) {
+    uint sg = tid >> 5;
+    uint lane = tid & 31u;
+    for (uint round = 0; round < 16u; ++round) {
+      uint e = round * 8u + sg;
+      float acc = 0.0;
+      uint rowb = pc.router_w_off + e * 2304u * 2u;
+      for (uint it = 0; it < 9u; ++it) {
+        uint ih = it * 256u + lane * 8u;
+        uint b = rowb + ih * 2u;
+        uint w0 = s[b >> 2], w1 = s[(b >> 2) + 1u], w2 = s[(b >> 2) + 2u], w3 = s[(b >> 2) + 3u];
+        acc += dot(unpackHalf2x16(w0), vec2(hbuf[ih], hbuf[ih + 1u]));
+        acc += dot(unpackHalf2x16(w1), vec2(hbuf[ih + 2u], hbuf[ih + 3u]));
+        acc += dot(unpackHalf2x16(w2), vec2(hbuf[ih + 4u], hbuf[ih + 5u]));
+        acc += dot(unpackHalf2x16(w3), vec2(hbuf[ih + 6u], hbuf[ih + 7u]));
+      }
+      float total = subgroupAdd(acc);
+      if (lane == 0u) {
+        float sc = r16(total);
+        float sig = 1.0 / (1.0 + exp(-sc));
+        float bias = ldf(pc.router_bias_off + e * 4u);
+        sc_raw[e] = sig;
+        sc_bias[e] = sig + bias;
+        s[(pc.router_scores_off >> 2) + e * 2u] = floatBitsToUint(sig);
+        s[(pc.router_scores_off >> 2) + e * 2u + 1u] = floatBitsToUint(sig + bias);
+      }
+    }
+    barrier();
+    if (tid < 128u) {
+      float myb = sc_bias[tid];
+      uint rank = 0u;
+      for (uint j = 0; j < 128u; ++j) {
+        float ob = sc_bias[j];
+        if (ob > myb || (ob == myb && j < tid)) rank += 1u;
+      }
+      if (rank < 8u) buf[rank] = sc_raw[tid];
+    }
+    barrier();
+    if (tid < 128u) {
+      float myb = sc_bias[tid];
+      uint rank = 0u;
+      for (uint j = 0; j < 128u; ++j) {
+        float ob = sc_bias[j];
+        if (ob > myb || (ob == myb && j < tid)) rank += 1u;
+      }
+      if (rank < 8u) {
+        float wsum = 0.0;
+        for (uint k = 0; k < 8u; ++k) wsum += buf[k];
+        s[(pc.top_idx_off >> 2) + rank] = tid;
+        s[(pc.top_w_off >> 2) + rank] = floatBitsToUint(sc_raw[tid] * 8.0 / (wsum + 1e-20));
+      }
+    }
+  }
+}

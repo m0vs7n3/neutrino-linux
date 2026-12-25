@@ -1,0 +1,145 @@
+#version 450
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+// Fused attention prep: workgroups 0..23 do Q/rel/sink prep + optional EoRA q add + rel_bias,
+// workgroups 24..31 do K/V sconv + store + conv state update.
+layout(local_size_x = 128) in;
+layout(push_constant) uniform PC {
+  uint q_raw_off, rel_raw_off, qscale_off, rscale_off, sinkw_off, xnorm_off;
+  uint q_ready_off, rel_ready_off, rel_bias_off, rel_proj_off, sink_off, pos, flags;
+  uint eora_a_off, eora_u_off, has_eora;
+  uint k_raw_off, v_raw_off, xnorm1_off, xnorm2_off;
+  uint k_w_off, v_w_off, k_sw_off, k_wp_off, v_sw_off, v_wp_off;
+  uint k_state_idx, v_state_idx, cache_base_half, cache_cap;
+} pc;
+layout(std430, binding = 0) readonly buffer W { uint w[]; };
+layout(std430, binding = 1) buffer S { uint s[]; };
+layout(std430, binding = 2) buffer KV { float16_t kv[]; };
+layout(std430, binding = 3) buffer ST { float st[]; };
+shared float red[128];
+shared float rr[16];
+const float INV_SQRT5 = 0.44721359549995793;
+const float INV_SQRT3 = 0.3333333333333333;
+const float QK_CLIP = 22.627416997969522;
+const float REL_CLIP = 8.0;
+float ldf(uint off) { return uintBitsToFloat(s[off >> 2]); }
+float ldsh(uint off) { uint w0 = s[off >> 2]; return unpackHalf2x16((off & 2u) != 0u ? (w0 >> 16) : w0).x; }
+float ldfw(uint off) { return uintBitsToFloat(w[off >> 2]); }
+float reduce128(uint tid, float v) {
+  red[tid] = v; barrier();
+  for (uint stp = 64u; stp > 0u; stp >>= 1) { if (tid < stp) red[tid] += red[tid + stp]; barrier(); }
+  return red[0];
+}
+void main() {
+  uint tid = gl_LocalInvocationID.x;
+  uint wg = gl_WorkGroupID.x;
+  uint pos = pc.pos;
+  if (wg < 24u) {
+    uint h = wg;
+    float log_sc = 1.0;
+    if ((pc.flags & 1u) != 0u && pos + 1u > 8192u)
+      log_sc = 1.0 + 0.1 * log(float(pos + 1u) / 8192.0);
+    uint qidx = h * 128u + tid;
+    float qv = ldf(pc.q_raw_off + qidx * 4u);
+    if (pc.has_eora != 0u) {
+      float acc = 0.0;
+      for (uint j = 0; j < 32u; ++j) acc += ldsh(pc.eora_a_off + (qidx * 32u + j) * 2u) * ldf(pc.eora_u_off + j * 4u);
+      qv += acc;
+    }
+    qv *= ldf(pc.qscale_off + qidx * 4u);
+    float qsum = reduce128(tid, qv * qv);
+    float qfac = min(1.0, QK_CLIP / (sqrt(qsum) + 1e-6)) * log_sc;
+    s[(pc.q_ready_off >> 2) + qidx] = floatBitsToUint(qv * qfac);
+    barrier();
+    // Relative bias head prep.
+    float rv = 0.0;
+    if (tid < 16u) {
+      uint ridx = h * 16u + tid;
+      rv = ldf(pc.rel_raw_off + ridx * 4u) * ldf(pc.rscale_off + ridx * 4u);
+    }
+    float rsum = reduce128(tid, rv * rv);
+    float rfac = min(1.0, REL_CLIP / (sqrt(rsum) + 1e-6)) * log_sc;
+    if (tid < 16u) {
+      float v = rv * rfac;
+      rr[tid] = v;
+      s[(pc.rel_ready_off >> 2) + h * 16u + tid] = floatBitsToUint(v);
+    }
+    barrier();
+    // Attention sink.
+    float acc = 0.0;
+    for (uint i = tid; i < 2304u; i += 128u) acc += ldf(pc.xnorm_off + i * 4u) * ldf(pc.sinkw_off + (h * 2304u + i) * 4u);
+    float ssum = reduce128(tid, acc);
+    if (tid == 0u) s[(pc.sink_off >> 2) + h] = floatBitsToUint(ssum);
+    barrier();
+    // Relative-position bias projection for distances < rel_len.
+    uint rel_len = min(pos + 1u, 1024u);
+    for (uint d = tid; d < rel_len; d += 128u) {
+      float a = 0.0;
+      for (uint i = 0; i < 16u; ++i) a += rr[i] * ldf(pc.rel_proj_off + (i * 1024u + d) * 4u);
+      s[(pc.rel_bias_off >> 2) + h * 1024u + d] = floatBitsToUint(a);
+    }
+    return;
+  }
+  // K/V sconv + store branch.
+  uint hkv = wg - 24u;
+  bool is_global = (pc.flags & 1u) != 0u;
+  uint dim = hkv * 128u + tid;
+  uint slot = is_global ? pos : (pos % 1152u);
+  float eps = 1e-6;
+  float kcur = ldf(pc.k_raw_off + dim * 4u);
+  float vcur = ldf(pc.v_raw_off + dim * 4u);
+  uint ks = pc.k_state_idx + dim * 3u;
+  uint vs = pc.v_state_idx + dim * 3u;
+  float ks0 = st[ks], ks1 = st[ks + 1u], ks2 = st[ks + 2u];
+  float vs0 = st[vs], vs1 = st[vs + 1u], vs2 = st[vs + 2u];
+  float kout, vout;
+  if (!is_global) {
+    uint kw = pc.k_w_off + dim * 16u;
+    uint vw = pc.v_w_off + dim * 16u;
+    kout = (ks0 * ldf(kw) + ks1 * ldf(kw + 4u) + ks2 * ldf(kw + 8u) + kcur * ldf(kw + 12u) + kcur) * INV_SQRT5;
+    vout = (vs0 * ldf(vw) + vs1 * ldf(vw + 4u) + vs2 * ldf(vw + 8u) + vcur * ldf(vw + 12u) + vcur) * INV_SQRT5;
+  } else {
+    for (uint t = 0; t < 4u; ++t) {
+      float sk = 0.0, sv = 0.0;
+      for (uint i = tid; i < 2304u; i += 128u) {
+        sk += ldf(pc.xnorm1_off + i * 4u) * ldf(pc.k_wp_off + ((hkv * 4u + t) * 2304u + i) * 4u);
+        sv += ldf(pc.xnorm2_off + i * 4u) * ldf(pc.v_wp_off + ((hkv * 4u + t) * 2304u + i) * 4u);
+      }
+      float rk = reduce128(tid, sk);
+      barrier();
+      float rv2 = reduce128(tid, sv);
+      barrier();
+      if (tid == 0u) { red[0] = rk; red[1] = rv2; }
+      barrier();
+      if (tid == 0u) {
+        // Store in the high half of red? use dedicated shared through static arrays not available; use st scratch in S? Use dk/dv shared below.
+      }
+      if (tid == 0u) { rr[t] = rk; }
+      barrier();
+      // stash V dp in the sequential accumulation below via second pass is messy; use extra shared arrays.
+      // (Replaced by dk/dv declared below.)
+      if (tid == 0u) { rr[4u + t] = rv2; }
+      barrier();
+    }
+    float kd0 = ldf(pc.k_sw_off + (0u * 1024u + dim) * 4u) + rr[0];
+    float kd1 = ldf(pc.k_sw_off + (1u * 1024u + dim) * 4u) + rr[1];
+    float kd2 = ldf(pc.k_sw_off + (2u * 1024u + dim) * 4u) + rr[2];
+    float kd3 = ldf(pc.k_sw_off + (3u * 1024u + dim) * 4u) + rr[3];
+    float vd0 = ldf(pc.v_sw_off + (0u * 1024u + dim) * 4u) + rr[4];
+    float vd1 = ldf(pc.v_sw_off + (1u * 1024u + dim) * 4u) + rr[5];
+    float vd2 = ldf(pc.v_sw_off + (2u * 1024u + dim) * 4u) + rr[6];
+    float vd3 = ldf(pc.v_sw_off + (3u * 1024u + dim) * 4u) + rr[7];
+    kout = (kcur * kd0 + ks2 * kd1 + ks1 * kd2 + ks0 * kd3 + kcur) * INV_SQRT3;
+    vout = (vcur * vd0 + vs2 * vd1 + vs1 * vd2 + vs0 * vd3 + vcur) * INV_SQRT3;
+  }
+  st[ks] = ks1; st[ks + 1u] = ks2; st[ks + 2u] = kcur;
+  st[vs] = vs1; st[vs + 1u] = vs2; st[vs + 2u] = vcur;
+  float kss = reduce128(tid, kout * kout);
+  float kfac = min(1.0, QK_CLIP / (sqrt(kss) + 1e-6));
+  barrier();
+  kv[pc.cache_base_half + slot * 1024u + dim] = float16_t(kout * kfac);
+  float vss = reduce128(tid, vout * vout);
+  float vfac = 1.0 / sqrt(vss / 128.0 + eps);
+  barrier();
+  kv[pc.cache_base_half + pc.cache_cap * 1024u + slot * 1024u + dim] = float16_t(vout * vfac);
+}

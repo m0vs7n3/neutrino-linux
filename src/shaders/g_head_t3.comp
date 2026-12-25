@@ -1,0 +1,133 @@
+#version 450
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+// Generated graph harness: one thread per output row of one 576-column slice.
+// Bindings: 0 = weight chunk (uint), 1 = scratch (uint), 2 = KV (half), 3 = states (float).
+layout(local_size_x = 128) in;
+layout(push_constant) uniform PC { uint pay_off, al_off, x_off, out_off, out_dim, in_dim; } pc;
+layout(std430, binding = 0) readonly buffer W { uint pay[]; };
+layout(std430, binding = 1) buffer S { uint s[]; };
+layout(std430, binding = 2) readonly buffer KV { float16_t kv[]; };
+layout(std430, binding = 3) buffer ST { float st[]; };
+shared vec4 sx4[144];
+const uint CB32_U32 = 16u;
+const uint CB128_U32 = 8224u;
+uint load16(uint byte_off) {
+  uint w = pay[byte_off >> 2];
+  return (w >> ((byte_off & 3u) * 8u)) & 0xffffu;
+}
+float ldf(uint off) { return uintBitsToFloat(s[off >> 2]); }
+float ldsh(uint off) {
+  uint w = s[off >> 2];
+  return unpackHalf2x16((off & 2u) != 0u ? (w >> 16) : w).x;
+}
+float ldh_w(uint off) {
+  uint w = pay[off >> 2];
+  return unpackHalf2x16((off & 2u) != 0u ? (w >> 16) : w).x;
+}
+uvec2 lut128_load(uint I, uint P) {
+  uvec2 v = uvec2(s[CB128_U32 + I * 2u], s[CB128_U32 + I * 2u + 1u]);
+  return v ^ uvec2(0u, ((P << 3) | (P << 18)) & 0x80008000u);
+}
+uvec2 lut_load(uint I, uint P) {
+  uvec2 v = uvec2(s[CB32_U32 + I * 2u], s[CB32_U32 + I * 2u + 1u]);
+  return v ^ uvec2(((P & 0x400u) << 5) | ((P & 0x800u) << 20),
+                   ((P & 0x1000u) << 3) | ((P & 0x2000u) << 18));
+}
+
+void main() {
+  uint tid = gl_LocalInvocationID.x;
+  uint ns = pc.in_dim / 576u;
+  uint gid = gl_WorkGroupID.x;
+  uint rbd = gid / ns;
+  uint sl = gid - rbd * ns;
+  uint row = rbd * 128u + tid;
+  for (uint i = tid; i < 144u; i += 128u) {
+    sx4[i] = vec4(ldf(pc.x_off + (sl * 576u + i * 4u) * 4u),
+                  ldf(pc.x_off + (sl * 576u + i * 4u + 1u) * 4u),
+                  ldf(pc.x_off + (sl * 576u + i * 4u + 2u) * 4u),
+                  ldf(pc.x_off + (sl * 576u + i * 4u + 3u) * 4u));
+  }
+  barrier();
+  if (row >= pc.out_dim) return;
+  uint rr = row & 31u;
+  uint rb = row >> 5;
+  uint tile_idx = rb * ns + sl;
+  uint tile_base = pc.pay_off + tile_idx * (576u * 8u);
+  uint slab8 = tile_base + 8u * 512u;
+  uint win = (pay[((slab8) + rr * 16u + 12u) >> 2] & 0xffffu);
+  vec4 acc0 = vec4(0.0), acc1 = vec4(0.0), acc2 = vec4(0.0), acc3 = vec4(0.0);
+  for (uint it = 0u; it < 9u; ++it) {
+    uint slab = tile_base + it * 512u;
+    uint b = slab + rr * 16u; uint p0 = b >> 2;
+    uint d0 = pay[p0]; uint d1 = pay[p0 + 1u]; uint d2 = pay[p0 + 2u]; uint d3 = pay[p0 + 3u];
+    win = ((win << 8u) | ((d0 >> 24u) & 255u)) & 0xffffu; uint c0 = win;
+    win = ((win << 8u) | ((d0 >> 16u) & 255u)) & 0xffffu; uint c1 = win;
+    win = ((win << 8u) | ((d0 >> 8u) & 255u)) & 0xffffu; uint c2 = win;
+    win = ((win << 8u) | ((d0 >> 0u) & 255u)) & 0xffffu; uint c3 = win;
+    win = ((win << 8u) | ((d1 >> 24u) & 255u)) & 0xffffu; uint c4 = win;
+    win = ((win << 8u) | ((d1 >> 16u) & 255u)) & 0xffffu; uint c5 = win;
+    win = ((win << 8u) | ((d1 >> 8u) & 255u)) & 0xffffu; uint c6 = win;
+    win = ((win << 8u) | ((d1 >> 0u) & 255u)) & 0xffffu; uint c7 = win;
+    win = ((win << 8u) | ((d2 >> 24u) & 255u)) & 0xffffu; uint c8 = win;
+    win = ((win << 8u) | ((d2 >> 16u) & 255u)) & 0xffffu; uint c9 = win;
+    win = ((win << 8u) | ((d2 >> 8u) & 255u)) & 0xffffu; uint c10 = win;
+    win = ((win << 8u) | ((d2 >> 0u) & 255u)) & 0xffffu; uint c11 = win;
+    win = ((win << 8u) | ((d3 >> 24u) & 255u)) & 0xffffu; uint c12 = win;
+    win = ((win << 8u) | ((d3 >> 16u) & 255u)) & 0xffffu; uint c13 = win;
+    win = ((win << 8u) | ((d3 >> 8u) & 255u)) & 0xffffu; uint c14 = win;
+    win = ((win << 8u) | ((d3 >> 0u) & 255u)) & 0xffffu; uint c15 = win;
+    uint H0 = c0 ^ (c0 >> 8); H0 = (H0 * 34997u) & 0xffffu; H0 ^= H0 >> 7; H0 = (H0 * 56109u) & 0xffffu; uint P0 = H0 ^ (H0 >> 9); uint I0 = (P0 & 0xfffu) | ((P0 >> 2) & 0x3000u); uvec2 l0 = lut128_load(I0, P0);
+    uint H1 = c1 ^ (c1 >> 8); H1 = (H1 * 34997u) & 0xffffu; H1 ^= H1 >> 7; H1 = (H1 * 56109u) & 0xffffu; uint P1 = H1 ^ (H1 >> 9); uint I1 = (P1 & 0xfffu) | ((P1 >> 2) & 0x3000u); uvec2 l1 = lut128_load(I1, P1);
+    uint H2 = c2 ^ (c2 >> 8); H2 = (H2 * 34997u) & 0xffffu; H2 ^= H2 >> 7; H2 = (H2 * 56109u) & 0xffffu; uint P2 = H2 ^ (H2 >> 9); uint I2 = (P2 & 0xfffu) | ((P2 >> 2) & 0x3000u); uvec2 l2 = lut128_load(I2, P2);
+    uint H3 = c3 ^ (c3 >> 8); H3 = (H3 * 34997u) & 0xffffu; H3 ^= H3 >> 7; H3 = (H3 * 56109u) & 0xffffu; uint P3 = H3 ^ (H3 >> 9); uint I3 = (P3 & 0xfffu) | ((P3 >> 2) & 0x3000u); uvec2 l3 = lut128_load(I3, P3);
+    vec4 xv0 = sx4[it * 16u + 0u];
+    vec4 xv1 = sx4[it * 16u + 1u];
+    vec4 xv2 = sx4[it * 16u + 2u];
+    vec4 xv3 = sx4[it * 16u + 3u];
+    { vec2 a0=unpackHalf2x16(l0.x), b0=unpackHalf2x16(l0.y); acc0 = fma(vec4(a0,b0), xv0, acc0); }
+    { vec2 a1=unpackHalf2x16(l1.x), b1=unpackHalf2x16(l1.y); acc1 = fma(vec4(a1,b1), xv1, acc1); }
+    { vec2 a2=unpackHalf2x16(l2.x), b2=unpackHalf2x16(l2.y); acc2 = fma(vec4(a2,b2), xv2, acc2); }
+    { vec2 a3=unpackHalf2x16(l3.x), b3=unpackHalf2x16(l3.y); acc3 = fma(vec4(a3,b3), xv3, acc3); }
+    uint H4 = c4 ^ (c4 >> 8); H4 = (H4 * 34997u) & 0xffffu; H4 ^= H4 >> 7; H4 = (H4 * 56109u) & 0xffffu; uint P4 = H4 ^ (H4 >> 9); uint I4 = (P4 & 0xfffu) | ((P4 >> 2) & 0x3000u); uvec2 l4 = lut128_load(I4, P4);
+    uint H5 = c5 ^ (c5 >> 8); H5 = (H5 * 34997u) & 0xffffu; H5 ^= H5 >> 7; H5 = (H5 * 56109u) & 0xffffu; uint P5 = H5 ^ (H5 >> 9); uint I5 = (P5 & 0xfffu) | ((P5 >> 2) & 0x3000u); uvec2 l5 = lut128_load(I5, P5);
+    uint H6 = c6 ^ (c6 >> 8); H6 = (H6 * 34997u) & 0xffffu; H6 ^= H6 >> 7; H6 = (H6 * 56109u) & 0xffffu; uint P6 = H6 ^ (H6 >> 9); uint I6 = (P6 & 0xfffu) | ((P6 >> 2) & 0x3000u); uvec2 l6 = lut128_load(I6, P6);
+    uint H7 = c7 ^ (c7 >> 8); H7 = (H7 * 34997u) & 0xffffu; H7 ^= H7 >> 7; H7 = (H7 * 56109u) & 0xffffu; uint P7 = H7 ^ (H7 >> 9); uint I7 = (P7 & 0xfffu) | ((P7 >> 2) & 0x3000u); uvec2 l7 = lut128_load(I7, P7);
+    vec4 xv4 = sx4[it * 16u + 4u];
+    vec4 xv5 = sx4[it * 16u + 5u];
+    vec4 xv6 = sx4[it * 16u + 6u];
+    vec4 xv7 = sx4[it * 16u + 7u];
+    { vec2 a4=unpackHalf2x16(l4.x), b4=unpackHalf2x16(l4.y); acc0 = fma(vec4(a4,b4), xv4, acc0); }
+    { vec2 a5=unpackHalf2x16(l5.x), b5=unpackHalf2x16(l5.y); acc1 = fma(vec4(a5,b5), xv5, acc1); }
+    { vec2 a6=unpackHalf2x16(l6.x), b6=unpackHalf2x16(l6.y); acc2 = fma(vec4(a6,b6), xv6, acc2); }
+    { vec2 a7=unpackHalf2x16(l7.x), b7=unpackHalf2x16(l7.y); acc3 = fma(vec4(a7,b7), xv7, acc3); }
+    uint H8 = c8 ^ (c8 >> 8); H8 = (H8 * 34997u) & 0xffffu; H8 ^= H8 >> 7; H8 = (H8 * 56109u) & 0xffffu; uint P8 = H8 ^ (H8 >> 9); uint I8 = (P8 & 0xfffu) | ((P8 >> 2) & 0x3000u); uvec2 l8 = lut128_load(I8, P8);
+    uint H9 = c9 ^ (c9 >> 8); H9 = (H9 * 34997u) & 0xffffu; H9 ^= H9 >> 7; H9 = (H9 * 56109u) & 0xffffu; uint P9 = H9 ^ (H9 >> 9); uint I9 = (P9 & 0xfffu) | ((P9 >> 2) & 0x3000u); uvec2 l9 = lut128_load(I9, P9);
+    uint H10 = c10 ^ (c10 >> 8); H10 = (H10 * 34997u) & 0xffffu; H10 ^= H10 >> 7; H10 = (H10 * 56109u) & 0xffffu; uint P10 = H10 ^ (H10 >> 9); uint I10 = (P10 & 0xfffu) | ((P10 >> 2) & 0x3000u); uvec2 l10 = lut128_load(I10, P10);
+    uint H11 = c11 ^ (c11 >> 8); H11 = (H11 * 34997u) & 0xffffu; H11 ^= H11 >> 7; H11 = (H11 * 56109u) & 0xffffu; uint P11 = H11 ^ (H11 >> 9); uint I11 = (P11 & 0xfffu) | ((P11 >> 2) & 0x3000u); uvec2 l11 = lut128_load(I11, P11);
+    vec4 xv8 = sx4[it * 16u + 8u];
+    vec4 xv9 = sx4[it * 16u + 9u];
+    vec4 xv10 = sx4[it * 16u + 10u];
+    vec4 xv11 = sx4[it * 16u + 11u];
+    { vec2 a8=unpackHalf2x16(l8.x), b8=unpackHalf2x16(l8.y); acc0 = fma(vec4(a8,b8), xv8, acc0); }
+    { vec2 a9=unpackHalf2x16(l9.x), b9=unpackHalf2x16(l9.y); acc1 = fma(vec4(a9,b9), xv9, acc1); }
+    { vec2 a10=unpackHalf2x16(l10.x), b10=unpackHalf2x16(l10.y); acc2 = fma(vec4(a10,b10), xv10, acc2); }
+    { vec2 a11=unpackHalf2x16(l11.x), b11=unpackHalf2x16(l11.y); acc3 = fma(vec4(a11,b11), xv11, acc3); }
+    uint H12 = c12 ^ (c12 >> 8); H12 = (H12 * 34997u) & 0xffffu; H12 ^= H12 >> 7; H12 = (H12 * 56109u) & 0xffffu; uint P12 = H12 ^ (H12 >> 9); uint I12 = (P12 & 0xfffu) | ((P12 >> 2) & 0x3000u); uvec2 l12 = lut128_load(I12, P12);
+    uint H13 = c13 ^ (c13 >> 8); H13 = (H13 * 34997u) & 0xffffu; H13 ^= H13 >> 7; H13 = (H13 * 56109u) & 0xffffu; uint P13 = H13 ^ (H13 >> 9); uint I13 = (P13 & 0xfffu) | ((P13 >> 2) & 0x3000u); uvec2 l13 = lut128_load(I13, P13);
+    uint H14 = c14 ^ (c14 >> 8); H14 = (H14 * 34997u) & 0xffffu; H14 ^= H14 >> 7; H14 = (H14 * 56109u) & 0xffffu; uint P14 = H14 ^ (H14 >> 9); uint I14 = (P14 & 0xfffu) | ((P14 >> 2) & 0x3000u); uvec2 l14 = lut128_load(I14, P14);
+    uint H15 = c15 ^ (c15 >> 8); H15 = (H15 * 34997u) & 0xffffu; H15 ^= H15 >> 7; H15 = (H15 * 56109u) & 0xffffu; uint P15 = H15 ^ (H15 >> 9); uint I15 = (P15 & 0xfffu) | ((P15 >> 2) & 0x3000u); uvec2 l15 = lut128_load(I15, P15);
+    vec4 xv12 = sx4[it * 16u + 12u];
+    vec4 xv13 = sx4[it * 16u + 13u];
+    vec4 xv14 = sx4[it * 16u + 14u];
+    vec4 xv15 = sx4[it * 16u + 15u];
+    { vec2 a12=unpackHalf2x16(l12.x), b12=unpackHalf2x16(l12.y); acc0 = fma(vec4(a12,b12), xv12, acc0); }
+    { vec2 a13=unpackHalf2x16(l13.x), b13=unpackHalf2x16(l13.y); acc1 = fma(vec4(a13,b13), xv13, acc1); }
+    { vec2 a14=unpackHalf2x16(l14.x), b14=unpackHalf2x16(l14.y); acc2 = fma(vec4(a14,b14), xv14, acc2); }
+    { vec2 a15=unpackHalf2x16(l15.x), b15=unpackHalf2x16(l15.y); acc3 = fma(vec4(a15,b15), xv15, acc3); }
+  }
+  vec4 acc = (acc0 + acc1) + (acc2 + acc3);
+  float sum = (acc.x + acc.y) + (acc.z + acc.w);
+  float av = ldsh(pc.al_off + row * 2u);
+  s[(pc.out_off >> 2) + sl * pc.out_dim + row] = floatBitsToUint(sum * (8.0 / 9.0) * av);
+}

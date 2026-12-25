@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
+#include <cstdio>
 #include <cstring>
 #include <limits>
 #include <thread>
@@ -122,6 +124,14 @@ void ThreadPool::parallel_for(uint32_t count, const std::function<void(uint32_t,
 // Small math
 // ---------------------------------------------------------------------------
 void fwht_inplace(float* x, uint32_t n) { fwht_pow2(x, n); }
+
+uint32_t local_kv_slot(uint32_t pos) { return pos % 1152u; }
+
+float global_log_scale(uint32_t pos, float floor_n, float alpha) {
+  const float n = static_cast<float>(pos + 1);
+  if (n <= floor_n) return 1.0f;
+  return 1.0f + alpha * std::log(n / floor_n);
+}
 
 void rmsnorm(const float* x, const float* w, uint32_t n, float eps, float* out) {
   float sum = 0.0f;
@@ -725,6 +735,7 @@ void lm_head_logits(const FV51Weights& w, const float* x_norm,
     }
     raw[base0 + r] = acc;
   }
+
 
   const float cap = cfg.final_logit_softcap;
   const uint32_t* fwd = w.head_fwd_perm();

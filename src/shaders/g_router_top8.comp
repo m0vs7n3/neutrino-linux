@@ -1,0 +1,35 @@
+#version 450
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+layout(local_size_x = 32) in;
+layout(push_constant) uniform PC { uint scores_off, top_idx_off, top_w_off; } pc;
+layout(std430, binding = 1) buffer S { uint s[]; };
+layout(std430, binding = 2) readonly buffer KV { float16_t kv[]; };
+layout(std430, binding = 3) buffer ST { float st[]; };
+float ldf(uint off) { return uintBitsToFloat(s[off >> 2]); }
+void main() {
+  if (gl_LocalInvocationID.x != 0u) return;
+  bool used[128];
+  for (uint e = 0; e < 128u; ++e) used[e] = false;
+  uint idx[8];
+  float w[8];
+  float wsum = 0.0;
+  for (uint k = 0; k < 8u; ++k) {
+    float best = -1.0e30;
+    uint be = 0u;
+    for (uint e = 0; e < 128u; ++e) {
+      if (used[e]) continue;
+      float biased = ldf(pc.scores_off + (e * 2u + 1u) * 4u);
+      if (biased > best) { best = biased; be = e; }
+    }
+    used[be] = true;
+    idx[k] = be;
+    float raw = ldf(pc.scores_off + (be * 2u + 0u) * 4u);
+    w[k] = raw;
+    wsum += raw;
+  }
+  for (uint k = 0; k < 8u; ++k) {
+    s[(pc.top_idx_off >> 2) + k] = idx[k];
+    s[(pc.top_w_off >> 2) + k] = floatBitsToUint(w[k] * 8.0 / (wsum + 1e-20));
+  }
+}

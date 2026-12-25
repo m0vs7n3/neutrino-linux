@@ -51,6 +51,7 @@ class EngineCPU {
 
   const FV51Weights* w_ = nullptr;
   VulkanBackend* vk_ = nullptr;
+  bool graph_ = false;
   uint32_t max_seq_ = 0;
   uint32_t pos_ = 0;
   uint32_t n_blocks_ = 0;

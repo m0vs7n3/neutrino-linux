@@ -1,0 +1,431 @@
+#version 450
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+layout(local_size_x = 128) in;
+layout(push_constant) uniform PC {
+  uint pay_off, x_off, out_off, out_dim, in_dim, meta_off, top_idx_off, x_stride;
+  uint flags, al_base, n_exp, unused;
+} pc;
+layout(std430, binding = 0) readonly buffer W { uint pay[]; };
+layout(std430, binding = 1) buffer S { uint s[]; };
+layout(std430, binding = 2) readonly buffer KV { float16_t kv[]; };
+layout(std430, binding = 3) buffer ST { float st[]; };
+shared vec4 sx4[144];
+float ldf(uint off) { return uintBitsToFloat(s[off >> 2]); }
+float ldsh(uint off) { uint w = s[off >> 2]; return unpackHalf2x16((off & 2u) != 0u ? (w >> 16) : w).x; }
+uint load16(uint byte_off) {
+  uint w = pay[byte_off >> 2];
+  return (w >> ((byte_off & 3u) * 8u)) & 0xffffu;
+}
+uvec2 lut_get(uint I) { uint u = 16u + I * 2u; return uvec2(s[u], s[u + 1u]); }
+vec4 decode_r4(uint tile_base, uint rr) {
+  uint slab8 = tile_base + 8u * 256u;
+  uint win = (pay[((slab8) + rr * 8u + 4u) >> 2] & 0xffffu);
+  vec4 acc0=vec4(0.0), acc1=vec4(0.0), acc2=vec4(0.0), acc3=vec4(0.0);
+  for (uint it = 0u; it < 9u; ++it) {
+    uint slab = tile_base + it * 256u;
+    uint b = slab + rr * 8u; uint p0 = b >> 2; uint d0 = pay[p0]; uint d1 = pay[p0 + 1u]; uint d2 = 0u; uint d3 = 0u;
+    win = ((win << 4u) | ((d0 >> 28u) & 15u)) & 0xffffu; uint c0 = win;
+    win = ((win << 4u) | ((d0 >> 24u) & 15u)) & 0xffffu; uint c1 = win;
+    win = ((win << 4u) | ((d0 >> 20u) & 15u)) & 0xffffu; uint c2 = win;
+    win = ((win << 4u) | ((d0 >> 16u) & 15u)) & 0xffffu; uint c3 = win;
+    win = ((win << 4u) | ((d0 >> 12u) & 15u)) & 0xffffu; uint c4 = win;
+    win = ((win << 4u) | ((d0 >> 8u) & 15u)) & 0xffffu; uint c5 = win;
+    win = ((win << 4u) | ((d0 >> 4u) & 15u)) & 0xffffu; uint c6 = win;
+    win = ((win << 4u) | ((d0 >> 0u) & 15u)) & 0xffffu; uint c7 = win;
+    win = ((win << 4u) | ((d1 >> 28u) & 15u)) & 0xffffu; uint c8 = win;
+    win = ((win << 4u) | ((d1 >> 24u) & 15u)) & 0xffffu; uint c9 = win;
+    win = ((win << 4u) | ((d1 >> 20u) & 15u)) & 0xffffu; uint c10 = win;
+    win = ((win << 4u) | ((d1 >> 16u) & 15u)) & 0xffffu; uint c11 = win;
+    win = ((win << 4u) | ((d1 >> 12u) & 15u)) & 0xffffu; uint c12 = win;
+    win = ((win << 4u) | ((d1 >> 8u) & 15u)) & 0xffffu; uint c13 = win;
+    win = ((win << 4u) | ((d1 >> 4u) & 15u)) & 0xffffu; uint c14 = win;
+    win = ((win << 4u) | ((d1 >> 0u) & 15u)) & 0xffffu; uint c15 = win;
+    uint H0 = c0 ^ (c0 >> 8); H0 = (H0 * 34997u) & 0xffffu; H0 ^= H0 >> 7; H0 = (H0 * 56109u) & 0xffffu; uint P0 = H0 ^ (H0 >> 9); uint I0 = (P0 & 0x3ffu) | ((P0 >> 4) & 0xc00u); uvec2 l0 = lut_get(I0) ^ uvec2(((P0 << 5) | (P0 << 20)) & 0x80008000u, ((P0 << 3) | (P0 << 18)) & 0x80008000u);
+    uint H1 = c1 ^ (c1 >> 8); H1 = (H1 * 34997u) & 0xffffu; H1 ^= H1 >> 7; H1 = (H1 * 56109u) & 0xffffu; uint P1 = H1 ^ (H1 >> 9); uint I1 = (P1 & 0x3ffu) | ((P1 >> 4) & 0xc00u); uvec2 l1 = lut_get(I1) ^ uvec2(((P1 << 5) | (P1 << 20)) & 0x80008000u, ((P1 << 3) | (P1 << 18)) & 0x80008000u);
+    uint H2 = c2 ^ (c2 >> 8); H2 = (H2 * 34997u) & 0xffffu; H2 ^= H2 >> 7; H2 = (H2 * 56109u) & 0xffffu; uint P2 = H2 ^ (H2 >> 9); uint I2 = (P2 & 0x3ffu) | ((P2 >> 4) & 0xc00u); uvec2 l2 = lut_get(I2) ^ uvec2(((P2 << 5) | (P2 << 20)) & 0x80008000u, ((P2 << 3) | (P2 << 18)) & 0x80008000u);
+    uint H3 = c3 ^ (c3 >> 8); H3 = (H3 * 34997u) & 0xffffu; H3 ^= H3 >> 7; H3 = (H3 * 56109u) & 0xffffu; uint P3 = H3 ^ (H3 >> 9); uint I3 = (P3 & 0x3ffu) | ((P3 >> 4) & 0xc00u); uvec2 l3 = lut_get(I3) ^ uvec2(((P3 << 5) | (P3 << 20)) & 0x80008000u, ((P3 << 3) | (P3 << 18)) & 0x80008000u);
+    vec4 xv0 = sx4[it * 16u + 0u];
+    vec4 xv1 = sx4[it * 16u + 1u];
+    vec4 xv2 = sx4[it * 16u + 2u];
+    vec4 xv3 = sx4[it * 16u + 3u];
+    { vec2 a0=unpackHalf2x16(l0.x), b0=unpackHalf2x16(l0.y); acc0 = fma(vec4(a0,b0), xv0, acc0); }
+    { vec2 a1=unpackHalf2x16(l1.x), b1=unpackHalf2x16(l1.y); acc1 = fma(vec4(a1,b1), xv1, acc1); }
+    { vec2 a2=unpackHalf2x16(l2.x), b2=unpackHalf2x16(l2.y); acc2 = fma(vec4(a2,b2), xv2, acc2); }
+    { vec2 a3=unpackHalf2x16(l3.x), b3=unpackHalf2x16(l3.y); acc3 = fma(vec4(a3,b3), xv3, acc3); }
+    uint H4 = c4 ^ (c4 >> 8); H4 = (H4 * 34997u) & 0xffffu; H4 ^= H4 >> 7; H4 = (H4 * 56109u) & 0xffffu; uint P4 = H4 ^ (H4 >> 9); uint I4 = (P4 & 0x3ffu) | ((P4 >> 4) & 0xc00u); uvec2 l4 = lut_get(I4) ^ uvec2(((P4 << 5) | (P4 << 20)) & 0x80008000u, ((P4 << 3) | (P4 << 18)) & 0x80008000u);
+    uint H5 = c5 ^ (c5 >> 8); H5 = (H5 * 34997u) & 0xffffu; H5 ^= H5 >> 7; H5 = (H5 * 56109u) & 0xffffu; uint P5 = H5 ^ (H5 >> 9); uint I5 = (P5 & 0x3ffu) | ((P5 >> 4) & 0xc00u); uvec2 l5 = lut_get(I5) ^ uvec2(((P5 << 5) | (P5 << 20)) & 0x80008000u, ((P5 << 3) | (P5 << 18)) & 0x80008000u);
+    uint H6 = c6 ^ (c6 >> 8); H6 = (H6 * 34997u) & 0xffffu; H6 ^= H6 >> 7; H6 = (H6 * 56109u) & 0xffffu; uint P6 = H6 ^ (H6 >> 9); uint I6 = (P6 & 0x3ffu) | ((P6 >> 4) & 0xc00u); uvec2 l6 = lut_get(I6) ^ uvec2(((P6 << 5) | (P6 << 20)) & 0x80008000u, ((P6 << 3) | (P6 << 18)) & 0x80008000u);
+    uint H7 = c7 ^ (c7 >> 8); H7 = (H7 * 34997u) & 0xffffu; H7 ^= H7 >> 7; H7 = (H7 * 56109u) & 0xffffu; uint P7 = H7 ^ (H7 >> 9); uint I7 = (P7 & 0x3ffu) | ((P7 >> 4) & 0xc00u); uvec2 l7 = lut_get(I7) ^ uvec2(((P7 << 5) | (P7 << 20)) & 0x80008000u, ((P7 << 3) | (P7 << 18)) & 0x80008000u);
+    vec4 xv4 = sx4[it * 16u + 4u];
+    vec4 xv5 = sx4[it * 16u + 5u];
+    vec4 xv6 = sx4[it * 16u + 6u];
+    vec4 xv7 = sx4[it * 16u + 7u];
+    { vec2 a4=unpackHalf2x16(l4.x), b4=unpackHalf2x16(l4.y); acc0 = fma(vec4(a4,b4), xv4, acc0); }
+    { vec2 a5=unpackHalf2x16(l5.x), b5=unpackHalf2x16(l5.y); acc1 = fma(vec4(a5,b5), xv5, acc1); }
+    { vec2 a6=unpackHalf2x16(l6.x), b6=unpackHalf2x16(l6.y); acc2 = fma(vec4(a6,b6), xv6, acc2); }
+    { vec2 a7=unpackHalf2x16(l7.x), b7=unpackHalf2x16(l7.y); acc3 = fma(vec4(a7,b7), xv7, acc3); }
+    uint H8 = c8 ^ (c8 >> 8); H8 = (H8 * 34997u) & 0xffffu; H8 ^= H8 >> 7; H8 = (H8 * 56109u) & 0xffffu; uint P8 = H8 ^ (H8 >> 9); uint I8 = (P8 & 0x3ffu) | ((P8 >> 4) & 0xc00u); uvec2 l8 = lut_get(I8) ^ uvec2(((P8 << 5) | (P8 << 20)) & 0x80008000u, ((P8 << 3) | (P8 << 18)) & 0x80008000u);
+    uint H9 = c9 ^ (c9 >> 8); H9 = (H9 * 34997u) & 0xffffu; H9 ^= H9 >> 7; H9 = (H9 * 56109u) & 0xffffu; uint P9 = H9 ^ (H9 >> 9); uint I9 = (P9 & 0x3ffu) | ((P9 >> 4) & 0xc00u); uvec2 l9 = lut_get(I9) ^ uvec2(((P9 << 5) | (P9 << 20)) & 0x80008000u, ((P9 << 3) | (P9 << 18)) & 0x80008000u);
+    uint H10 = c10 ^ (c10 >> 8); H10 = (H10 * 34997u) & 0xffffu; H10 ^= H10 >> 7; H10 = (H10 * 56109u) & 0xffffu; uint P10 = H10 ^ (H10 >> 9); uint I10 = (P10 & 0x3ffu) | ((P10 >> 4) & 0xc00u); uvec2 l10 = lut_get(I10) ^ uvec2(((P10 << 5) | (P10 << 20)) & 0x80008000u, ((P10 << 3) | (P10 << 18)) & 0x80008000u);
+    uint H11 = c11 ^ (c11 >> 8); H11 = (H11 * 34997u) & 0xffffu; H11 ^= H11 >> 7; H11 = (H11 * 56109u) & 0xffffu; uint P11 = H11 ^ (H11 >> 9); uint I11 = (P11 & 0x3ffu) | ((P11 >> 4) & 0xc00u); uvec2 l11 = lut_get(I11) ^ uvec2(((P11 << 5) | (P11 << 20)) & 0x80008000u, ((P11 << 3) | (P11 << 18)) & 0x80008000u);
+    vec4 xv8 = sx4[it * 16u + 8u];
+    vec4 xv9 = sx4[it * 16u + 9u];
+    vec4 xv10 = sx4[it * 16u + 10u];
+    vec4 xv11 = sx4[it * 16u + 11u];
+    { vec2 a8=unpackHalf2x16(l8.x), b8=unpackHalf2x16(l8.y); acc0 = fma(vec4(a8,b8), xv8, acc0); }
+    { vec2 a9=unpackHalf2x16(l9.x), b9=unpackHalf2x16(l9.y); acc1 = fma(vec4(a9,b9), xv9, acc1); }
+    { vec2 a10=unpackHalf2x16(l10.x), b10=unpackHalf2x16(l10.y); acc2 = fma(vec4(a10,b10), xv10, acc2); }
+    { vec2 a11=unpackHalf2x16(l11.x), b11=unpackHalf2x16(l11.y); acc3 = fma(vec4(a11,b11), xv11, acc3); }
+    uint H12 = c12 ^ (c12 >> 8); H12 = (H12 * 34997u) & 0xffffu; H12 ^= H12 >> 7; H12 = (H12 * 56109u) & 0xffffu; uint P12 = H12 ^ (H12 >> 9); uint I12 = (P12 & 0x3ffu) | ((P12 >> 4) & 0xc00u); uvec2 l12 = lut_get(I12) ^ uvec2(((P12 << 5) | (P12 << 20)) & 0x80008000u, ((P12 << 3) | (P12 << 18)) & 0x80008000u);
+    uint H13 = c13 ^ (c13 >> 8); H13 = (H13 * 34997u) & 0xffffu; H13 ^= H13 >> 7; H13 = (H13 * 56109u) & 0xffffu; uint P13 = H13 ^ (H13 >> 9); uint I13 = (P13 & 0x3ffu) | ((P13 >> 4) & 0xc00u); uvec2 l13 = lut_get(I13) ^ uvec2(((P13 << 5) | (P13 << 20)) & 0x80008000u, ((P13 << 3) | (P13 << 18)) & 0x80008000u);
+    uint H14 = c14 ^ (c14 >> 8); H14 = (H14 * 34997u) & 0xffffu; H14 ^= H14 >> 7; H14 = (H14 * 56109u) & 0xffffu; uint P14 = H14 ^ (H14 >> 9); uint I14 = (P14 & 0x3ffu) | ((P14 >> 4) & 0xc00u); uvec2 l14 = lut_get(I14) ^ uvec2(((P14 << 5) | (P14 << 20)) & 0x80008000u, ((P14 << 3) | (P14 << 18)) & 0x80008000u);
+    uint H15 = c15 ^ (c15 >> 8); H15 = (H15 * 34997u) & 0xffffu; H15 ^= H15 >> 7; H15 = (H15 * 56109u) & 0xffffu; uint P15 = H15 ^ (H15 >> 9); uint I15 = (P15 & 0x3ffu) | ((P15 >> 4) & 0xc00u); uvec2 l15 = lut_get(I15) ^ uvec2(((P15 << 5) | (P15 << 20)) & 0x80008000u, ((P15 << 3) | (P15 << 18)) & 0x80008000u);
+    vec4 xv12 = sx4[it * 16u + 12u];
+    vec4 xv13 = sx4[it * 16u + 13u];
+    vec4 xv14 = sx4[it * 16u + 14u];
+    vec4 xv15 = sx4[it * 16u + 15u];
+    { vec2 a12=unpackHalf2x16(l12.x), b12=unpackHalf2x16(l12.y); acc0 = fma(vec4(a12,b12), xv12, acc0); }
+    { vec2 a13=unpackHalf2x16(l13.x), b13=unpackHalf2x16(l13.y); acc1 = fma(vec4(a13,b13), xv13, acc1); }
+    { vec2 a14=unpackHalf2x16(l14.x), b14=unpackHalf2x16(l14.y); acc2 = fma(vec4(a14,b14), xv14, acc2); }
+    { vec2 a15=unpackHalf2x16(l15.x), b15=unpackHalf2x16(l15.y); acc3 = fma(vec4(a15,b15), xv15, acc3); }
+  }
+  return (acc0 + acc1) + (acc2 + acc3);
+}
+vec4 decode_r5(uint tile_base, uint rr) {
+  uint slab8 = tile_base + 8u * 320u;
+  uint win = load16(slab8 + 256u + rr * 2u);
+  vec4 acc0=vec4(0.0), acc1=vec4(0.0), acc2=vec4(0.0), acc3=vec4(0.0);
+  for (uint it = 0u; it < 9u; ++it) {
+    uint slab = tile_base + it * 320u;
+    uint b = slab + rr * 8u; uint p0 = b >> 2; uint d0 = pay[p0]; uint d1 = pay[p0 + 1u];
+    uint d2 = load16(slab + 256u + rr * 2u) << 16; uint d3 = 0u;
+    win = ((win << 5u) | ((d0 >> 27u) & 31u)) & 0xffffu; uint c0 = win;
+    win = ((win << 5u) | ((d0 >> 22u) & 31u)) & 0xffffu; uint c1 = win;
+    win = ((win << 5u) | ((d0 >> 17u) & 31u)) & 0xffffu; uint c2 = win;
+    win = ((win << 5u) | ((d0 >> 12u) & 31u)) & 0xffffu; uint c3 = win;
+    win = ((win << 5u) | ((d0 >> 7u) & 31u)) & 0xffffu; uint c4 = win;
+    win = ((win << 5u) | ((d0 >> 2u) & 31u)) & 0xffffu; uint c5 = win;
+    win = ((win << 5u) | (((d0 << 3u) | (d1 >> 29u)) & 31u)) & 0xffffu; uint c6 = win;
+    win = ((win << 5u) | ((d1 >> 24u) & 31u)) & 0xffffu; uint c7 = win;
+    win = ((win << 5u) | ((d1 >> 19u) & 31u)) & 0xffffu; uint c8 = win;
+    win = ((win << 5u) | ((d1 >> 14u) & 31u)) & 0xffffu; uint c9 = win;
+    win = ((win << 5u) | ((d1 >> 9u) & 31u)) & 0xffffu; uint c10 = win;
+    win = ((win << 5u) | ((d1 >> 4u) & 31u)) & 0xffffu; uint c11 = win;
+    win = ((win << 5u) | (((d1 << 1u) | (d2 >> 31u)) & 31u)) & 0xffffu; uint c12 = win;
+    win = ((win << 5u) | ((d2 >> 26u) & 31u)) & 0xffffu; uint c13 = win;
+    win = ((win << 5u) | ((d2 >> 21u) & 31u)) & 0xffffu; uint c14 = win;
+    win = ((win << 5u) | ((d2 >> 16u) & 31u)) & 0xffffu; uint c15 = win;
+    uint H0 = c0 ^ (c0 >> 8); H0 = (H0 * 34997u) & 0xffffu; H0 ^= H0 >> 7; H0 = (H0 * 56109u) & 0xffffu; uint P0 = H0 ^ (H0 >> 9); uint I0 = (P0 & 0x3ffu) | ((P0 >> 4) & 0xc00u); uvec2 l0 = lut_get(I0) ^ uvec2(((P0 << 5) | (P0 << 20)) & 0x80008000u, ((P0 << 3) | (P0 << 18)) & 0x80008000u);
+    uint H1 = c1 ^ (c1 >> 8); H1 = (H1 * 34997u) & 0xffffu; H1 ^= H1 >> 7; H1 = (H1 * 56109u) & 0xffffu; uint P1 = H1 ^ (H1 >> 9); uint I1 = (P1 & 0x3ffu) | ((P1 >> 4) & 0xc00u); uvec2 l1 = lut_get(I1) ^ uvec2(((P1 << 5) | (P1 << 20)) & 0x80008000u, ((P1 << 3) | (P1 << 18)) & 0x80008000u);
+    uint H2 = c2 ^ (c2 >> 8); H2 = (H2 * 34997u) & 0xffffu; H2 ^= H2 >> 7; H2 = (H2 * 56109u) & 0xffffu; uint P2 = H2 ^ (H2 >> 9); uint I2 = (P2 & 0x3ffu) | ((P2 >> 4) & 0xc00u); uvec2 l2 = lut_get(I2) ^ uvec2(((P2 << 5) | (P2 << 20)) & 0x80008000u, ((P2 << 3) | (P2 << 18)) & 0x80008000u);
+    uint H3 = c3 ^ (c3 >> 8); H3 = (H3 * 34997u) & 0xffffu; H3 ^= H3 >> 7; H3 = (H3 * 56109u) & 0xffffu; uint P3 = H3 ^ (H3 >> 9); uint I3 = (P3 & 0x3ffu) | ((P3 >> 4) & 0xc00u); uvec2 l3 = lut_get(I3) ^ uvec2(((P3 << 5) | (P3 << 20)) & 0x80008000u, ((P3 << 3) | (P3 << 18)) & 0x80008000u);
+    vec4 xv0 = sx4[it * 16u + 0u];
+    vec4 xv1 = sx4[it * 16u + 1u];
+    vec4 xv2 = sx4[it * 16u + 2u];
+    vec4 xv3 = sx4[it * 16u + 3u];
+    { vec2 a0=unpackHalf2x16(l0.x), b0=unpackHalf2x16(l0.y); acc0 = fma(vec4(a0,b0), xv0, acc0); }
+    { vec2 a1=unpackHalf2x16(l1.x), b1=unpackHalf2x16(l1.y); acc1 = fma(vec4(a1,b1), xv1, acc1); }
+    { vec2 a2=unpackHalf2x16(l2.x), b2=unpackHalf2x16(l2.y); acc2 = fma(vec4(a2,b2), xv2, acc2); }
+    { vec2 a3=unpackHalf2x16(l3.x), b3=unpackHalf2x16(l3.y); acc3 = fma(vec4(a3,b3), xv3, acc3); }
+    uint H4 = c4 ^ (c4 >> 8); H4 = (H4 * 34997u) & 0xffffu; H4 ^= H4 >> 7; H4 = (H4 * 56109u) & 0xffffu; uint P4 = H4 ^ (H4 >> 9); uint I4 = (P4 & 0x3ffu) | ((P4 >> 4) & 0xc00u); uvec2 l4 = lut_get(I4) ^ uvec2(((P4 << 5) | (P4 << 20)) & 0x80008000u, ((P4 << 3) | (P4 << 18)) & 0x80008000u);
+    uint H5 = c5 ^ (c5 >> 8); H5 = (H5 * 34997u) & 0xffffu; H5 ^= H5 >> 7; H5 = (H5 * 56109u) & 0xffffu; uint P5 = H5 ^ (H5 >> 9); uint I5 = (P5 & 0x3ffu) | ((P5 >> 4) & 0xc00u); uvec2 l5 = lut_get(I5) ^ uvec2(((P5 << 5) | (P5 << 20)) & 0x80008000u, ((P5 << 3) | (P5 << 18)) & 0x80008000u);
+    uint H6 = c6 ^ (c6 >> 8); H6 = (H6 * 34997u) & 0xffffu; H6 ^= H6 >> 7; H6 = (H6 * 56109u) & 0xffffu; uint P6 = H6 ^ (H6 >> 9); uint I6 = (P6 & 0x3ffu) | ((P6 >> 4) & 0xc00u); uvec2 l6 = lut_get(I6) ^ uvec2(((P6 << 5) | (P6 << 20)) & 0x80008000u, ((P6 << 3) | (P6 << 18)) & 0x80008000u);
+    uint H7 = c7 ^ (c7 >> 8); H7 = (H7 * 34997u) & 0xffffu; H7 ^= H7 >> 7; H7 = (H7 * 56109u) & 0xffffu; uint P7 = H7 ^ (H7 >> 9); uint I7 = (P7 & 0x3ffu) | ((P7 >> 4) & 0xc00u); uvec2 l7 = lut_get(I7) ^ uvec2(((P7 << 5) | (P7 << 20)) & 0x80008000u, ((P7 << 3) | (P7 << 18)) & 0x80008000u);
+    vec4 xv4 = sx4[it * 16u + 4u];
+    vec4 xv5 = sx4[it * 16u + 5u];
+    vec4 xv6 = sx4[it * 16u + 6u];
+    vec4 xv7 = sx4[it * 16u + 7u];
+    { vec2 a4=unpackHalf2x16(l4.x), b4=unpackHalf2x16(l4.y); acc0 = fma(vec4(a4,b4), xv4, acc0); }
+    { vec2 a5=unpackHalf2x16(l5.x), b5=unpackHalf2x16(l5.y); acc1 = fma(vec4(a5,b5), xv5, acc1); }
+    { vec2 a6=unpackHalf2x16(l6.x), b6=unpackHalf2x16(l6.y); acc2 = fma(vec4(a6,b6), xv6, acc2); }
+    { vec2 a7=unpackHalf2x16(l7.x), b7=unpackHalf2x16(l7.y); acc3 = fma(vec4(a7,b7), xv7, acc3); }
+    uint H8 = c8 ^ (c8 >> 8); H8 = (H8 * 34997u) & 0xffffu; H8 ^= H8 >> 7; H8 = (H8 * 56109u) & 0xffffu; uint P8 = H8 ^ (H8 >> 9); uint I8 = (P8 & 0x3ffu) | ((P8 >> 4) & 0xc00u); uvec2 l8 = lut_get(I8) ^ uvec2(((P8 << 5) | (P8 << 20)) & 0x80008000u, ((P8 << 3) | (P8 << 18)) & 0x80008000u);
+    uint H9 = c9 ^ (c9 >> 8); H9 = (H9 * 34997u) & 0xffffu; H9 ^= H9 >> 7; H9 = (H9 * 56109u) & 0xffffu; uint P9 = H9 ^ (H9 >> 9); uint I9 = (P9 & 0x3ffu) | ((P9 >> 4) & 0xc00u); uvec2 l9 = lut_get(I9) ^ uvec2(((P9 << 5) | (P9 << 20)) & 0x80008000u, ((P9 << 3) | (P9 << 18)) & 0x80008000u);
+    uint H10 = c10 ^ (c10 >> 8); H10 = (H10 * 34997u) & 0xffffu; H10 ^= H10 >> 7; H10 = (H10 * 56109u) & 0xffffu; uint P10 = H10 ^ (H10 >> 9); uint I10 = (P10 & 0x3ffu) | ((P10 >> 4) & 0xc00u); uvec2 l10 = lut_get(I10) ^ uvec2(((P10 << 5) | (P10 << 20)) & 0x80008000u, ((P10 << 3) | (P10 << 18)) & 0x80008000u);
+    uint H11 = c11 ^ (c11 >> 8); H11 = (H11 * 34997u) & 0xffffu; H11 ^= H11 >> 7; H11 = (H11 * 56109u) & 0xffffu; uint P11 = H11 ^ (H11 >> 9); uint I11 = (P11 & 0x3ffu) | ((P11 >> 4) & 0xc00u); uvec2 l11 = lut_get(I11) ^ uvec2(((P11 << 5) | (P11 << 20)) & 0x80008000u, ((P11 << 3) | (P11 << 18)) & 0x80008000u);
+    vec4 xv8 = sx4[it * 16u + 8u];
+    vec4 xv9 = sx4[it * 16u + 9u];
+    vec4 xv10 = sx4[it * 16u + 10u];
+    vec4 xv11 = sx4[it * 16u + 11u];
+    { vec2 a8=unpackHalf2x16(l8.x), b8=unpackHalf2x16(l8.y); acc0 = fma(vec4(a8,b8), xv8, acc0); }
+    { vec2 a9=unpackHalf2x16(l9.x), b9=unpackHalf2x16(l9.y); acc1 = fma(vec4(a9,b9), xv9, acc1); }
+    { vec2 a10=unpackHalf2x16(l10.x), b10=unpackHalf2x16(l10.y); acc2 = fma(vec4(a10,b10), xv10, acc2); }
+    { vec2 a11=unpackHalf2x16(l11.x), b11=unpackHalf2x16(l11.y); acc3 = fma(vec4(a11,b11), xv11, acc3); }
+    uint H12 = c12 ^ (c12 >> 8); H12 = (H12 * 34997u) & 0xffffu; H12 ^= H12 >> 7; H12 = (H12 * 56109u) & 0xffffu; uint P12 = H12 ^ (H12 >> 9); uint I12 = (P12 & 0x3ffu) | ((P12 >> 4) & 0xc00u); uvec2 l12 = lut_get(I12) ^ uvec2(((P12 << 5) | (P12 << 20)) & 0x80008000u, ((P12 << 3) | (P12 << 18)) & 0x80008000u);
+    uint H13 = c13 ^ (c13 >> 8); H13 = (H13 * 34997u) & 0xffffu; H13 ^= H13 >> 7; H13 = (H13 * 56109u) & 0xffffu; uint P13 = H13 ^ (H13 >> 9); uint I13 = (P13 & 0x3ffu) | ((P13 >> 4) & 0xc00u); uvec2 l13 = lut_get(I13) ^ uvec2(((P13 << 5) | (P13 << 20)) & 0x80008000u, ((P13 << 3) | (P13 << 18)) & 0x80008000u);
+    uint H14 = c14 ^ (c14 >> 8); H14 = (H14 * 34997u) & 0xffffu; H14 ^= H14 >> 7; H14 = (H14 * 56109u) & 0xffffu; uint P14 = H14 ^ (H14 >> 9); uint I14 = (P14 & 0x3ffu) | ((P14 >> 4) & 0xc00u); uvec2 l14 = lut_get(I14) ^ uvec2(((P14 << 5) | (P14 << 20)) & 0x80008000u, ((P14 << 3) | (P14 << 18)) & 0x80008000u);
+    uint H15 = c15 ^ (c15 >> 8); H15 = (H15 * 34997u) & 0xffffu; H15 ^= H15 >> 7; H15 = (H15 * 56109u) & 0xffffu; uint P15 = H15 ^ (H15 >> 9); uint I15 = (P15 & 0x3ffu) | ((P15 >> 4) & 0xc00u); uvec2 l15 = lut_get(I15) ^ uvec2(((P15 << 5) | (P15 << 20)) & 0x80008000u, ((P15 << 3) | (P15 << 18)) & 0x80008000u);
+    vec4 xv12 = sx4[it * 16u + 12u];
+    vec4 xv13 = sx4[it * 16u + 13u];
+    vec4 xv14 = sx4[it * 16u + 14u];
+    vec4 xv15 = sx4[it * 16u + 15u];
+    { vec2 a12=unpackHalf2x16(l12.x), b12=unpackHalf2x16(l12.y); acc0 = fma(vec4(a12,b12), xv12, acc0); }
+    { vec2 a13=unpackHalf2x16(l13.x), b13=unpackHalf2x16(l13.y); acc1 = fma(vec4(a13,b13), xv13, acc1); }
+    { vec2 a14=unpackHalf2x16(l14.x), b14=unpackHalf2x16(l14.y); acc2 = fma(vec4(a14,b14), xv14, acc2); }
+    { vec2 a15=unpackHalf2x16(l15.x), b15=unpackHalf2x16(l15.y); acc3 = fma(vec4(a15,b15), xv15, acc3); }
+  }
+  return (acc0 + acc1) + (acc2 + acc3);
+}
+vec4 decode_r6(uint tile_base, uint rr) {
+  uint slab8 = tile_base + 8u * 384u;
+  uint win = (pay[((slab8) + 256u + rr * 4u) >> 2] & 0xffffu);
+  vec4 acc0=vec4(0.0), acc1=vec4(0.0), acc2=vec4(0.0), acc3=vec4(0.0);
+  for (uint it = 0u; it < 9u; ++it) {
+    uint slab = tile_base + it * 384u;
+    uint b = slab + rr * 8u; uint p0 = b >> 2; uint d0 = pay[p0]; uint d1 = pay[p0 + 1u];
+    uint d2 = pay[(slab + 256u + rr * 4u) >> 2]; uint d3 = 0u;
+    win = ((win << 6u) | ((d0 >> 26u) & 63u)) & 0xffffu; uint c0 = win;
+    win = ((win << 6u) | ((d0 >> 20u) & 63u)) & 0xffffu; uint c1 = win;
+    win = ((win << 6u) | ((d0 >> 14u) & 63u)) & 0xffffu; uint c2 = win;
+    win = ((win << 6u) | ((d0 >> 8u) & 63u)) & 0xffffu; uint c3 = win;
+    win = ((win << 6u) | ((d0 >> 2u) & 63u)) & 0xffffu; uint c4 = win;
+    win = ((win << 6u) | (((d0 << 4u) | (d1 >> 28u)) & 63u)) & 0xffffu; uint c5 = win;
+    win = ((win << 6u) | ((d1 >> 22u) & 63u)) & 0xffffu; uint c6 = win;
+    win = ((win << 6u) | ((d1 >> 16u) & 63u)) & 0xffffu; uint c7 = win;
+    win = ((win << 6u) | ((d1 >> 10u) & 63u)) & 0xffffu; uint c8 = win;
+    win = ((win << 6u) | ((d1 >> 4u) & 63u)) & 0xffffu; uint c9 = win;
+    win = ((win << 6u) | (((d1 << 2u) | (d2 >> 30u)) & 63u)) & 0xffffu; uint c10 = win;
+    win = ((win << 6u) | ((d2 >> 24u) & 63u)) & 0xffffu; uint c11 = win;
+    win = ((win << 6u) | ((d2 >> 18u) & 63u)) & 0xffffu; uint c12 = win;
+    win = ((win << 6u) | ((d2 >> 12u) & 63u)) & 0xffffu; uint c13 = win;
+    win = ((win << 6u) | ((d2 >> 6u) & 63u)) & 0xffffu; uint c14 = win;
+    win = ((win << 6u) | ((d2 >> 0u) & 63u)) & 0xffffu; uint c15 = win;
+    uint H0 = c0 ^ (c0 >> 8); H0 = (H0 * 34997u) & 0xffffu; H0 ^= H0 >> 7; H0 = (H0 * 56109u) & 0xffffu; uint P0 = H0 ^ (H0 >> 9); uint I0 = (P0 & 0x3ffu) | ((P0 >> 4) & 0xc00u); uvec2 l0 = lut_get(I0) ^ uvec2(((P0 << 5) | (P0 << 20)) & 0x80008000u, ((P0 << 3) | (P0 << 18)) & 0x80008000u);
+    uint H1 = c1 ^ (c1 >> 8); H1 = (H1 * 34997u) & 0xffffu; H1 ^= H1 >> 7; H1 = (H1 * 56109u) & 0xffffu; uint P1 = H1 ^ (H1 >> 9); uint I1 = (P1 & 0x3ffu) | ((P1 >> 4) & 0xc00u); uvec2 l1 = lut_get(I1) ^ uvec2(((P1 << 5) | (P1 << 20)) & 0x80008000u, ((P1 << 3) | (P1 << 18)) & 0x80008000u);
+    uint H2 = c2 ^ (c2 >> 8); H2 = (H2 * 34997u) & 0xffffu; H2 ^= H2 >> 7; H2 = (H2 * 56109u) & 0xffffu; uint P2 = H2 ^ (H2 >> 9); uint I2 = (P2 & 0x3ffu) | ((P2 >> 4) & 0xc00u); uvec2 l2 = lut_get(I2) ^ uvec2(((P2 << 5) | (P2 << 20)) & 0x80008000u, ((P2 << 3) | (P2 << 18)) & 0x80008000u);
+    uint H3 = c3 ^ (c3 >> 8); H3 = (H3 * 34997u) & 0xffffu; H3 ^= H3 >> 7; H3 = (H3 * 56109u) & 0xffffu; uint P3 = H3 ^ (H3 >> 9); uint I3 = (P3 & 0x3ffu) | ((P3 >> 4) & 0xc00u); uvec2 l3 = lut_get(I3) ^ uvec2(((P3 << 5) | (P3 << 20)) & 0x80008000u, ((P3 << 3) | (P3 << 18)) & 0x80008000u);
+    vec4 xv0 = sx4[it * 16u + 0u];
+    vec4 xv1 = sx4[it * 16u + 1u];
+    vec4 xv2 = sx4[it * 16u + 2u];
+    vec4 xv3 = sx4[it * 16u + 3u];
+    { vec2 a0=unpackHalf2x16(l0.x), b0=unpackHalf2x16(l0.y); acc0 = fma(vec4(a0,b0), xv0, acc0); }
+    { vec2 a1=unpackHalf2x16(l1.x), b1=unpackHalf2x16(l1.y); acc1 = fma(vec4(a1,b1), xv1, acc1); }
+    { vec2 a2=unpackHalf2x16(l2.x), b2=unpackHalf2x16(l2.y); acc2 = fma(vec4(a2,b2), xv2, acc2); }
+    { vec2 a3=unpackHalf2x16(l3.x), b3=unpackHalf2x16(l3.y); acc3 = fma(vec4(a3,b3), xv3, acc3); }
+    uint H4 = c4 ^ (c4 >> 8); H4 = (H4 * 34997u) & 0xffffu; H4 ^= H4 >> 7; H4 = (H4 * 56109u) & 0xffffu; uint P4 = H4 ^ (H4 >> 9); uint I4 = (P4 & 0x3ffu) | ((P4 >> 4) & 0xc00u); uvec2 l4 = lut_get(I4) ^ uvec2(((P4 << 5) | (P4 << 20)) & 0x80008000u, ((P4 << 3) | (P4 << 18)) & 0x80008000u);
+    uint H5 = c5 ^ (c5 >> 8); H5 = (H5 * 34997u) & 0xffffu; H5 ^= H5 >> 7; H5 = (H5 * 56109u) & 0xffffu; uint P5 = H5 ^ (H5 >> 9); uint I5 = (P5 & 0x3ffu) | ((P5 >> 4) & 0xc00u); uvec2 l5 = lut_get(I5) ^ uvec2(((P5 << 5) | (P5 << 20)) & 0x80008000u, ((P5 << 3) | (P5 << 18)) & 0x80008000u);
+    uint H6 = c6 ^ (c6 >> 8); H6 = (H6 * 34997u) & 0xffffu; H6 ^= H6 >> 7; H6 = (H6 * 56109u) & 0xffffu; uint P6 = H6 ^ (H6 >> 9); uint I6 = (P6 & 0x3ffu) | ((P6 >> 4) & 0xc00u); uvec2 l6 = lut_get(I6) ^ uvec2(((P6 << 5) | (P6 << 20)) & 0x80008000u, ((P6 << 3) | (P6 << 18)) & 0x80008000u);
+    uint H7 = c7 ^ (c7 >> 8); H7 = (H7 * 34997u) & 0xffffu; H7 ^= H7 >> 7; H7 = (H7 * 56109u) & 0xffffu; uint P7 = H7 ^ (H7 >> 9); uint I7 = (P7 & 0x3ffu) | ((P7 >> 4) & 0xc00u); uvec2 l7 = lut_get(I7) ^ uvec2(((P7 << 5) | (P7 << 20)) & 0x80008000u, ((P7 << 3) | (P7 << 18)) & 0x80008000u);
+    vec4 xv4 = sx4[it * 16u + 4u];
+    vec4 xv5 = sx4[it * 16u + 5u];
+    vec4 xv6 = sx4[it * 16u + 6u];
+    vec4 xv7 = sx4[it * 16u + 7u];
+    { vec2 a4=unpackHalf2x16(l4.x), b4=unpackHalf2x16(l4.y); acc0 = fma(vec4(a4,b4), xv4, acc0); }
+    { vec2 a5=unpackHalf2x16(l5.x), b5=unpackHalf2x16(l5.y); acc1 = fma(vec4(a5,b5), xv5, acc1); }
+    { vec2 a6=unpackHalf2x16(l6.x), b6=unpackHalf2x16(l6.y); acc2 = fma(vec4(a6,b6), xv6, acc2); }
+    { vec2 a7=unpackHalf2x16(l7.x), b7=unpackHalf2x16(l7.y); acc3 = fma(vec4(a7,b7), xv7, acc3); }
+    uint H8 = c8 ^ (c8 >> 8); H8 = (H8 * 34997u) & 0xffffu; H8 ^= H8 >> 7; H8 = (H8 * 56109u) & 0xffffu; uint P8 = H8 ^ (H8 >> 9); uint I8 = (P8 & 0x3ffu) | ((P8 >> 4) & 0xc00u); uvec2 l8 = lut_get(I8) ^ uvec2(((P8 << 5) | (P8 << 20)) & 0x80008000u, ((P8 << 3) | (P8 << 18)) & 0x80008000u);
+    uint H9 = c9 ^ (c9 >> 8); H9 = (H9 * 34997u) & 0xffffu; H9 ^= H9 >> 7; H9 = (H9 * 56109u) & 0xffffu; uint P9 = H9 ^ (H9 >> 9); uint I9 = (P9 & 0x3ffu) | ((P9 >> 4) & 0xc00u); uvec2 l9 = lut_get(I9) ^ uvec2(((P9 << 5) | (P9 << 20)) & 0x80008000u, ((P9 << 3) | (P9 << 18)) & 0x80008000u);
+    uint H10 = c10 ^ (c10 >> 8); H10 = (H10 * 34997u) & 0xffffu; H10 ^= H10 >> 7; H10 = (H10 * 56109u) & 0xffffu; uint P10 = H10 ^ (H10 >> 9); uint I10 = (P10 & 0x3ffu) | ((P10 >> 4) & 0xc00u); uvec2 l10 = lut_get(I10) ^ uvec2(((P10 << 5) | (P10 << 20)) & 0x80008000u, ((P10 << 3) | (P10 << 18)) & 0x80008000u);
+    uint H11 = c11 ^ (c11 >> 8); H11 = (H11 * 34997u) & 0xffffu; H11 ^= H11 >> 7; H11 = (H11 * 56109u) & 0xffffu; uint P11 = H11 ^ (H11 >> 9); uint I11 = (P11 & 0x3ffu) | ((P11 >> 4) & 0xc00u); uvec2 l11 = lut_get(I11) ^ uvec2(((P11 << 5) | (P11 << 20)) & 0x80008000u, ((P11 << 3) | (P11 << 18)) & 0x80008000u);
+    vec4 xv8 = sx4[it * 16u + 8u];
+    vec4 xv9 = sx4[it * 16u + 9u];
+    vec4 xv10 = sx4[it * 16u + 10u];
+    vec4 xv11 = sx4[it * 16u + 11u];
+    { vec2 a8=unpackHalf2x16(l8.x), b8=unpackHalf2x16(l8.y); acc0 = fma(vec4(a8,b8), xv8, acc0); }
+    { vec2 a9=unpackHalf2x16(l9.x), b9=unpackHalf2x16(l9.y); acc1 = fma(vec4(a9,b9), xv9, acc1); }
+    { vec2 a10=unpackHalf2x16(l10.x), b10=unpackHalf2x16(l10.y); acc2 = fma(vec4(a10,b10), xv10, acc2); }
+    { vec2 a11=unpackHalf2x16(l11.x), b11=unpackHalf2x16(l11.y); acc3 = fma(vec4(a11,b11), xv11, acc3); }
+    uint H12 = c12 ^ (c12 >> 8); H12 = (H12 * 34997u) & 0xffffu; H12 ^= H12 >> 7; H12 = (H12 * 56109u) & 0xffffu; uint P12 = H12 ^ (H12 >> 9); uint I12 = (P12 & 0x3ffu) | ((P12 >> 4) & 0xc00u); uvec2 l12 = lut_get(I12) ^ uvec2(((P12 << 5) | (P12 << 20)) & 0x80008000u, ((P12 << 3) | (P12 << 18)) & 0x80008000u);
+    uint H13 = c13 ^ (c13 >> 8); H13 = (H13 * 34997u) & 0xffffu; H13 ^= H13 >> 7; H13 = (H13 * 56109u) & 0xffffu; uint P13 = H13 ^ (H13 >> 9); uint I13 = (P13 & 0x3ffu) | ((P13 >> 4) & 0xc00u); uvec2 l13 = lut_get(I13) ^ uvec2(((P13 << 5) | (P13 << 20)) & 0x80008000u, ((P13 << 3) | (P13 << 18)) & 0x80008000u);
+    uint H14 = c14 ^ (c14 >> 8); H14 = (H14 * 34997u) & 0xffffu; H14 ^= H14 >> 7; H14 = (H14 * 56109u) & 0xffffu; uint P14 = H14 ^ (H14 >> 9); uint I14 = (P14 & 0x3ffu) | ((P14 >> 4) & 0xc00u); uvec2 l14 = lut_get(I14) ^ uvec2(((P14 << 5) | (P14 << 20)) & 0x80008000u, ((P14 << 3) | (P14 << 18)) & 0x80008000u);
+    uint H15 = c15 ^ (c15 >> 8); H15 = (H15 * 34997u) & 0xffffu; H15 ^= H15 >> 7; H15 = (H15 * 56109u) & 0xffffu; uint P15 = H15 ^ (H15 >> 9); uint I15 = (P15 & 0x3ffu) | ((P15 >> 4) & 0xc00u); uvec2 l15 = lut_get(I15) ^ uvec2(((P15 << 5) | (P15 << 20)) & 0x80008000u, ((P15 << 3) | (P15 << 18)) & 0x80008000u);
+    vec4 xv12 = sx4[it * 16u + 12u];
+    vec4 xv13 = sx4[it * 16u + 13u];
+    vec4 xv14 = sx4[it * 16u + 14u];
+    vec4 xv15 = sx4[it * 16u + 15u];
+    { vec2 a12=unpackHalf2x16(l12.x), b12=unpackHalf2x16(l12.y); acc0 = fma(vec4(a12,b12), xv12, acc0); }
+    { vec2 a13=unpackHalf2x16(l13.x), b13=unpackHalf2x16(l13.y); acc1 = fma(vec4(a13,b13), xv13, acc1); }
+    { vec2 a14=unpackHalf2x16(l14.x), b14=unpackHalf2x16(l14.y); acc2 = fma(vec4(a14,b14), xv14, acc2); }
+    { vec2 a15=unpackHalf2x16(l15.x), b15=unpackHalf2x16(l15.y); acc3 = fma(vec4(a15,b15), xv15, acc3); }
+  }
+  return (acc0 + acc1) + (acc2 + acc3);
+}
+vec4 decode_r7(uint tile_base, uint rr) {
+  uint slab8 = tile_base + 8u * 448u;
+  uint win = load16(slab8 + 384u + rr * 2u);
+  vec4 acc0=vec4(0.0), acc1=vec4(0.0), acc2=vec4(0.0), acc3=vec4(0.0);
+  for (uint it = 0u; it < 9u; ++it) {
+    uint slab = tile_base + it * 448u;
+    uint b = slab + rr * 8u; uint p0 = b >> 2; uint d0 = pay[p0]; uint d1 = pay[p0 + 1u];
+    uint d2 = pay[(slab + 256u + rr * 4u) >> 2];
+    uint d3 = load16(slab + 384u + rr * 2u) << 16;
+    win = ((win << 7u) | ((d0 >> 25u) & 127u)) & 0xffffu; uint c0 = win;
+    win = ((win << 7u) | ((d0 >> 18u) & 127u)) & 0xffffu; uint c1 = win;
+    win = ((win << 7u) | ((d0 >> 11u) & 127u)) & 0xffffu; uint c2 = win;
+    win = ((win << 7u) | ((d0 >> 4u) & 127u)) & 0xffffu; uint c3 = win;
+    win = ((win << 7u) | (((d0 << 3u) | (d1 >> 29u)) & 127u)) & 0xffffu; uint c4 = win;
+    win = ((win << 7u) | ((d1 >> 22u) & 127u)) & 0xffffu; uint c5 = win;
+    win = ((win << 7u) | ((d1 >> 15u) & 127u)) & 0xffffu; uint c6 = win;
+    win = ((win << 7u) | ((d1 >> 8u) & 127u)) & 0xffffu; uint c7 = win;
+    win = ((win << 7u) | ((d1 >> 1u) & 127u)) & 0xffffu; uint c8 = win;
+    win = ((win << 7u) | (((d1 << 6u) | (d2 >> 26u)) & 127u)) & 0xffffu; uint c9 = win;
+    win = ((win << 7u) | ((d2 >> 19u) & 127u)) & 0xffffu; uint c10 = win;
+    win = ((win << 7u) | ((d2 >> 12u) & 127u)) & 0xffffu; uint c11 = win;
+    win = ((win << 7u) | ((d2 >> 5u) & 127u)) & 0xffffu; uint c12 = win;
+    win = ((win << 7u) | (((d2 << 2u) | (d3 >> 30u)) & 127u)) & 0xffffu; uint c13 = win;
+    win = ((win << 7u) | ((d3 >> 23u) & 127u)) & 0xffffu; uint c14 = win;
+    win = ((win << 7u) | ((d3 >> 16u) & 127u)) & 0xffffu; uint c15 = win;
+    uint H0 = c0 ^ (c0 >> 8); H0 = (H0 * 34997u) & 0xffffu; H0 ^= H0 >> 7; H0 = (H0 * 56109u) & 0xffffu; uint P0 = H0 ^ (H0 >> 9); uint I0 = (P0 & 0x3ffu) | ((P0 >> 4) & 0xc00u); uvec2 l0 = lut_get(I0) ^ uvec2(((P0 << 5) | (P0 << 20)) & 0x80008000u, ((P0 << 3) | (P0 << 18)) & 0x80008000u);
+    uint H1 = c1 ^ (c1 >> 8); H1 = (H1 * 34997u) & 0xffffu; H1 ^= H1 >> 7; H1 = (H1 * 56109u) & 0xffffu; uint P1 = H1 ^ (H1 >> 9); uint I1 = (P1 & 0x3ffu) | ((P1 >> 4) & 0xc00u); uvec2 l1 = lut_get(I1) ^ uvec2(((P1 << 5) | (P1 << 20)) & 0x80008000u, ((P1 << 3) | (P1 << 18)) & 0x80008000u);
+    uint H2 = c2 ^ (c2 >> 8); H2 = (H2 * 34997u) & 0xffffu; H2 ^= H2 >> 7; H2 = (H2 * 56109u) & 0xffffu; uint P2 = H2 ^ (H2 >> 9); uint I2 = (P2 & 0x3ffu) | ((P2 >> 4) & 0xc00u); uvec2 l2 = lut_get(I2) ^ uvec2(((P2 << 5) | (P2 << 20)) & 0x80008000u, ((P2 << 3) | (P2 << 18)) & 0x80008000u);
+    uint H3 = c3 ^ (c3 >> 8); H3 = (H3 * 34997u) & 0xffffu; H3 ^= H3 >> 7; H3 = (H3 * 56109u) & 0xffffu; uint P3 = H3 ^ (H3 >> 9); uint I3 = (P3 & 0x3ffu) | ((P3 >> 4) & 0xc00u); uvec2 l3 = lut_get(I3) ^ uvec2(((P3 << 5) | (P3 << 20)) & 0x80008000u, ((P3 << 3) | (P3 << 18)) & 0x80008000u);
+    vec4 xv0 = sx4[it * 16u + 0u];
+    vec4 xv1 = sx4[it * 16u + 1u];
+    vec4 xv2 = sx4[it * 16u + 2u];
+    vec4 xv3 = sx4[it * 16u + 3u];
+    { vec2 a0=unpackHalf2x16(l0.x), b0=unpackHalf2x16(l0.y); acc0 = fma(vec4(a0,b0), xv0, acc0); }
+    { vec2 a1=unpackHalf2x16(l1.x), b1=unpackHalf2x16(l1.y); acc1 = fma(vec4(a1,b1), xv1, acc1); }
+    { vec2 a2=unpackHalf2x16(l2.x), b2=unpackHalf2x16(l2.y); acc2 = fma(vec4(a2,b2), xv2, acc2); }
+    { vec2 a3=unpackHalf2x16(l3.x), b3=unpackHalf2x16(l3.y); acc3 = fma(vec4(a3,b3), xv3, acc3); }
+    uint H4 = c4 ^ (c4 >> 8); H4 = (H4 * 34997u) & 0xffffu; H4 ^= H4 >> 7; H4 = (H4 * 56109u) & 0xffffu; uint P4 = H4 ^ (H4 >> 9); uint I4 = (P4 & 0x3ffu) | ((P4 >> 4) & 0xc00u); uvec2 l4 = lut_get(I4) ^ uvec2(((P4 << 5) | (P4 << 20)) & 0x80008000u, ((P4 << 3) | (P4 << 18)) & 0x80008000u);
+    uint H5 = c5 ^ (c5 >> 8); H5 = (H5 * 34997u) & 0xffffu; H5 ^= H5 >> 7; H5 = (H5 * 56109u) & 0xffffu; uint P5 = H5 ^ (H5 >> 9); uint I5 = (P5 & 0x3ffu) | ((P5 >> 4) & 0xc00u); uvec2 l5 = lut_get(I5) ^ uvec2(((P5 << 5) | (P5 << 20)) & 0x80008000u, ((P5 << 3) | (P5 << 18)) & 0x80008000u);
+    uint H6 = c6 ^ (c6 >> 8); H6 = (H6 * 34997u) & 0xffffu; H6 ^= H6 >> 7; H6 = (H6 * 56109u) & 0xffffu; uint P6 = H6 ^ (H6 >> 9); uint I6 = (P6 & 0x3ffu) | ((P6 >> 4) & 0xc00u); uvec2 l6 = lut_get(I6) ^ uvec2(((P6 << 5) | (P6 << 20)) & 0x80008000u, ((P6 << 3) | (P6 << 18)) & 0x80008000u);
+    uint H7 = c7 ^ (c7 >> 8); H7 = (H7 * 34997u) & 0xffffu; H7 ^= H7 >> 7; H7 = (H7 * 56109u) & 0xffffu; uint P7 = H7 ^ (H7 >> 9); uint I7 = (P7 & 0x3ffu) | ((P7 >> 4) & 0xc00u); uvec2 l7 = lut_get(I7) ^ uvec2(((P7 << 5) | (P7 << 20)) & 0x80008000u, ((P7 << 3) | (P7 << 18)) & 0x80008000u);
+    vec4 xv4 = sx4[it * 16u + 4u];
+    vec4 xv5 = sx4[it * 16u + 5u];
+    vec4 xv6 = sx4[it * 16u + 6u];
+    vec4 xv7 = sx4[it * 16u + 7u];
+    { vec2 a4=unpackHalf2x16(l4.x), b4=unpackHalf2x16(l4.y); acc0 = fma(vec4(a4,b4), xv4, acc0); }
+    { vec2 a5=unpackHalf2x16(l5.x), b5=unpackHalf2x16(l5.y); acc1 = fma(vec4(a5,b5), xv5, acc1); }
+    { vec2 a6=unpackHalf2x16(l6.x), b6=unpackHalf2x16(l6.y); acc2 = fma(vec4(a6,b6), xv6, acc2); }
+    { vec2 a7=unpackHalf2x16(l7.x), b7=unpackHalf2x16(l7.y); acc3 = fma(vec4(a7,b7), xv7, acc3); }
+    uint H8 = c8 ^ (c8 >> 8); H8 = (H8 * 34997u) & 0xffffu; H8 ^= H8 >> 7; H8 = (H8 * 56109u) & 0xffffu; uint P8 = H8 ^ (H8 >> 9); uint I8 = (P8 & 0x3ffu) | ((P8 >> 4) & 0xc00u); uvec2 l8 = lut_get(I8) ^ uvec2(((P8 << 5) | (P8 << 20)) & 0x80008000u, ((P8 << 3) | (P8 << 18)) & 0x80008000u);
+    uint H9 = c9 ^ (c9 >> 8); H9 = (H9 * 34997u) & 0xffffu; H9 ^= H9 >> 7; H9 = (H9 * 56109u) & 0xffffu; uint P9 = H9 ^ (H9 >> 9); uint I9 = (P9 & 0x3ffu) | ((P9 >> 4) & 0xc00u); uvec2 l9 = lut_get(I9) ^ uvec2(((P9 << 5) | (P9 << 20)) & 0x80008000u, ((P9 << 3) | (P9 << 18)) & 0x80008000u);
+    uint H10 = c10 ^ (c10 >> 8); H10 = (H10 * 34997u) & 0xffffu; H10 ^= H10 >> 7; H10 = (H10 * 56109u) & 0xffffu; uint P10 = H10 ^ (H10 >> 9); uint I10 = (P10 & 0x3ffu) | ((P10 >> 4) & 0xc00u); uvec2 l10 = lut_get(I10) ^ uvec2(((P10 << 5) | (P10 << 20)) & 0x80008000u, ((P10 << 3) | (P10 << 18)) & 0x80008000u);
+    uint H11 = c11 ^ (c11 >> 8); H11 = (H11 * 34997u) & 0xffffu; H11 ^= H11 >> 7; H11 = (H11 * 56109u) & 0xffffu; uint P11 = H11 ^ (H11 >> 9); uint I11 = (P11 & 0x3ffu) | ((P11 >> 4) & 0xc00u); uvec2 l11 = lut_get(I11) ^ uvec2(((P11 << 5) | (P11 << 20)) & 0x80008000u, ((P11 << 3) | (P11 << 18)) & 0x80008000u);
+    vec4 xv8 = sx4[it * 16u + 8u];
+    vec4 xv9 = sx4[it * 16u + 9u];
+    vec4 xv10 = sx4[it * 16u + 10u];
+    vec4 xv11 = sx4[it * 16u + 11u];
+    { vec2 a8=unpackHalf2x16(l8.x), b8=unpackHalf2x16(l8.y); acc0 = fma(vec4(a8,b8), xv8, acc0); }
+    { vec2 a9=unpackHalf2x16(l9.x), b9=unpackHalf2x16(l9.y); acc1 = fma(vec4(a9,b9), xv9, acc1); }
+    { vec2 a10=unpackHalf2x16(l10.x), b10=unpackHalf2x16(l10.y); acc2 = fma(vec4(a10,b10), xv10, acc2); }
+    { vec2 a11=unpackHalf2x16(l11.x), b11=unpackHalf2x16(l11.y); acc3 = fma(vec4(a11,b11), xv11, acc3); }
+    uint H12 = c12 ^ (c12 >> 8); H12 = (H12 * 34997u) & 0xffffu; H12 ^= H12 >> 7; H12 = (H12 * 56109u) & 0xffffu; uint P12 = H12 ^ (H12 >> 9); uint I12 = (P12 & 0x3ffu) | ((P12 >> 4) & 0xc00u); uvec2 l12 = lut_get(I12) ^ uvec2(((P12 << 5) | (P12 << 20)) & 0x80008000u, ((P12 << 3) | (P12 << 18)) & 0x80008000u);
+    uint H13 = c13 ^ (c13 >> 8); H13 = (H13 * 34997u) & 0xffffu; H13 ^= H13 >> 7; H13 = (H13 * 56109u) & 0xffffu; uint P13 = H13 ^ (H13 >> 9); uint I13 = (P13 & 0x3ffu) | ((P13 >> 4) & 0xc00u); uvec2 l13 = lut_get(I13) ^ uvec2(((P13 << 5) | (P13 << 20)) & 0x80008000u, ((P13 << 3) | (P13 << 18)) & 0x80008000u);
+    uint H14 = c14 ^ (c14 >> 8); H14 = (H14 * 34997u) & 0xffffu; H14 ^= H14 >> 7; H14 = (H14 * 56109u) & 0xffffu; uint P14 = H14 ^ (H14 >> 9); uint I14 = (P14 & 0x3ffu) | ((P14 >> 4) & 0xc00u); uvec2 l14 = lut_get(I14) ^ uvec2(((P14 << 5) | (P14 << 20)) & 0x80008000u, ((P14 << 3) | (P14 << 18)) & 0x80008000u);
+    uint H15 = c15 ^ (c15 >> 8); H15 = (H15 * 34997u) & 0xffffu; H15 ^= H15 >> 7; H15 = (H15 * 56109u) & 0xffffu; uint P15 = H15 ^ (H15 >> 9); uint I15 = (P15 & 0x3ffu) | ((P15 >> 4) & 0xc00u); uvec2 l15 = lut_get(I15) ^ uvec2(((P15 << 5) | (P15 << 20)) & 0x80008000u, ((P15 << 3) | (P15 << 18)) & 0x80008000u);
+    vec4 xv12 = sx4[it * 16u + 12u];
+    vec4 xv13 = sx4[it * 16u + 13u];
+    vec4 xv14 = sx4[it * 16u + 14u];
+    vec4 xv15 = sx4[it * 16u + 15u];
+    { vec2 a12=unpackHalf2x16(l12.x), b12=unpackHalf2x16(l12.y); acc0 = fma(vec4(a12,b12), xv12, acc0); }
+    { vec2 a13=unpackHalf2x16(l13.x), b13=unpackHalf2x16(l13.y); acc1 = fma(vec4(a13,b13), xv13, acc1); }
+    { vec2 a14=unpackHalf2x16(l14.x), b14=unpackHalf2x16(l14.y); acc2 = fma(vec4(a14,b14), xv14, acc2); }
+    { vec2 a15=unpackHalf2x16(l15.x), b15=unpackHalf2x16(l15.y); acc3 = fma(vec4(a15,b15), xv15, acc3); }
+  }
+  return (acc0 + acc1) + (acc2 + acc3);
+}
+vec4 decode_r8(uint tile_base, uint rr) {
+  uint slab8 = tile_base + 8u * 512u;
+  uint win = (pay[((slab8) + rr * 16u + 12u) >> 2] & 0xffffu);
+  vec4 acc0=vec4(0.0), acc1=vec4(0.0), acc2=vec4(0.0), acc3=vec4(0.0);
+  for (uint it = 0u; it < 9u; ++it) {
+    uint slab = tile_base + it * 512u;
+    uint b = slab + rr * 16u; uint p0 = b >> 2; uint d0 = pay[p0]; uint d1 = pay[p0 + 1u]; uint d2 = pay[p0 + 2u]; uint d3 = pay[p0 + 3u];
+    win = ((win << 8u) | ((d0 >> 24u) & 255u)) & 0xffffu; uint c0 = win;
+    win = ((win << 8u) | ((d0 >> 16u) & 255u)) & 0xffffu; uint c1 = win;
+    win = ((win << 8u) | ((d0 >> 8u) & 255u)) & 0xffffu; uint c2 = win;
+    win = ((win << 8u) | ((d0 >> 0u) & 255u)) & 0xffffu; uint c3 = win;
+    win = ((win << 8u) | ((d1 >> 24u) & 255u)) & 0xffffu; uint c4 = win;
+    win = ((win << 8u) | ((d1 >> 16u) & 255u)) & 0xffffu; uint c5 = win;
+    win = ((win << 8u) | ((d1 >> 8u) & 255u)) & 0xffffu; uint c6 = win;
+    win = ((win << 8u) | ((d1 >> 0u) & 255u)) & 0xffffu; uint c7 = win;
+    win = ((win << 8u) | ((d2 >> 24u) & 255u)) & 0xffffu; uint c8 = win;
+    win = ((win << 8u) | ((d2 >> 16u) & 255u)) & 0xffffu; uint c9 = win;
+    win = ((win << 8u) | ((d2 >> 8u) & 255u)) & 0xffffu; uint c10 = win;
+    win = ((win << 8u) | ((d2 >> 0u) & 255u)) & 0xffffu; uint c11 = win;
+    win = ((win << 8u) | ((d3 >> 24u) & 255u)) & 0xffffu; uint c12 = win;
+    win = ((win << 8u) | ((d3 >> 16u) & 255u)) & 0xffffu; uint c13 = win;
+    win = ((win << 8u) | ((d3 >> 8u) & 255u)) & 0xffffu; uint c14 = win;
+    win = ((win << 8u) | ((d3 >> 0u) & 255u)) & 0xffffu; uint c15 = win;
+    uint H0 = c0 ^ (c0 >> 8); H0 = (H0 * 34997u) & 0xffffu; H0 ^= H0 >> 7; H0 = (H0 * 56109u) & 0xffffu; uint P0 = H0 ^ (H0 >> 9); uint I0 = (P0 & 0x3ffu) | ((P0 >> 4) & 0xc00u); uvec2 l0 = lut_get(I0) ^ uvec2(((P0 << 5) | (P0 << 20)) & 0x80008000u, ((P0 << 3) | (P0 << 18)) & 0x80008000u);
+    uint H1 = c1 ^ (c1 >> 8); H1 = (H1 * 34997u) & 0xffffu; H1 ^= H1 >> 7; H1 = (H1 * 56109u) & 0xffffu; uint P1 = H1 ^ (H1 >> 9); uint I1 = (P1 & 0x3ffu) | ((P1 >> 4) & 0xc00u); uvec2 l1 = lut_get(I1) ^ uvec2(((P1 << 5) | (P1 << 20)) & 0x80008000u, ((P1 << 3) | (P1 << 18)) & 0x80008000u);
+    uint H2 = c2 ^ (c2 >> 8); H2 = (H2 * 34997u) & 0xffffu; H2 ^= H2 >> 7; H2 = (H2 * 56109u) & 0xffffu; uint P2 = H2 ^ (H2 >> 9); uint I2 = (P2 & 0x3ffu) | ((P2 >> 4) & 0xc00u); uvec2 l2 = lut_get(I2) ^ uvec2(((P2 << 5) | (P2 << 20)) & 0x80008000u, ((P2 << 3) | (P2 << 18)) & 0x80008000u);
+    uint H3 = c3 ^ (c3 >> 8); H3 = (H3 * 34997u) & 0xffffu; H3 ^= H3 >> 7; H3 = (H3 * 56109u) & 0xffffu; uint P3 = H3 ^ (H3 >> 9); uint I3 = (P3 & 0x3ffu) | ((P3 >> 4) & 0xc00u); uvec2 l3 = lut_get(I3) ^ uvec2(((P3 << 5) | (P3 << 20)) & 0x80008000u, ((P3 << 3) | (P3 << 18)) & 0x80008000u);
+    vec4 xv0 = sx4[it * 16u + 0u];
+    vec4 xv1 = sx4[it * 16u + 1u];
+    vec4 xv2 = sx4[it * 16u + 2u];
+    vec4 xv3 = sx4[it * 16u + 3u];
+    { vec2 a0=unpackHalf2x16(l0.x), b0=unpackHalf2x16(l0.y); acc0 = fma(vec4(a0,b0), xv0, acc0); }
+    { vec2 a1=unpackHalf2x16(l1.x), b1=unpackHalf2x16(l1.y); acc1 = fma(vec4(a1,b1), xv1, acc1); }
+    { vec2 a2=unpackHalf2x16(l2.x), b2=unpackHalf2x16(l2.y); acc2 = fma(vec4(a2,b2), xv2, acc2); }
+    { vec2 a3=unpackHalf2x16(l3.x), b3=unpackHalf2x16(l3.y); acc3 = fma(vec4(a3,b3), xv3, acc3); }
+    uint H4 = c4 ^ (c4 >> 8); H4 = (H4 * 34997u) & 0xffffu; H4 ^= H4 >> 7; H4 = (H4 * 56109u) & 0xffffu; uint P4 = H4 ^ (H4 >> 9); uint I4 = (P4 & 0x3ffu) | ((P4 >> 4) & 0xc00u); uvec2 l4 = lut_get(I4) ^ uvec2(((P4 << 5) | (P4 << 20)) & 0x80008000u, ((P4 << 3) | (P4 << 18)) & 0x80008000u);
+    uint H5 = c5 ^ (c5 >> 8); H5 = (H5 * 34997u) & 0xffffu; H5 ^= H5 >> 7; H5 = (H5 * 56109u) & 0xffffu; uint P5 = H5 ^ (H5 >> 9); uint I5 = (P5 & 0x3ffu) | ((P5 >> 4) & 0xc00u); uvec2 l5 = lut_get(I5) ^ uvec2(((P5 << 5) | (P5 << 20)) & 0x80008000u, ((P5 << 3) | (P5 << 18)) & 0x80008000u);
+    uint H6 = c6 ^ (c6 >> 8); H6 = (H6 * 34997u) & 0xffffu; H6 ^= H6 >> 7; H6 = (H6 * 56109u) & 0xffffu; uint P6 = H6 ^ (H6 >> 9); uint I6 = (P6 & 0x3ffu) | ((P6 >> 4) & 0xc00u); uvec2 l6 = lut_get(I6) ^ uvec2(((P6 << 5) | (P6 << 20)) & 0x80008000u, ((P6 << 3) | (P6 << 18)) & 0x80008000u);
+    uint H7 = c7 ^ (c7 >> 8); H7 = (H7 * 34997u) & 0xffffu; H7 ^= H7 >> 7; H7 = (H7 * 56109u) & 0xffffu; uint P7 = H7 ^ (H7 >> 9); uint I7 = (P7 & 0x3ffu) | ((P7 >> 4) & 0xc00u); uvec2 l7 = lut_get(I7) ^ uvec2(((P7 << 5) | (P7 << 20)) & 0x80008000u, ((P7 << 3) | (P7 << 18)) & 0x80008000u);
+    vec4 xv4 = sx4[it * 16u + 4u];
+    vec4 xv5 = sx4[it * 16u + 5u];
+    vec4 xv6 = sx4[it * 16u + 6u];
+    vec4 xv7 = sx4[it * 16u + 7u];
+    { vec2 a4=unpackHalf2x16(l4.x), b4=unpackHalf2x16(l4.y); acc0 = fma(vec4(a4,b4), xv4, acc0); }
+    { vec2 a5=unpackHalf2x16(l5.x), b5=unpackHalf2x16(l5.y); acc1 = fma(vec4(a5,b5), xv5, acc1); }
+    { vec2 a6=unpackHalf2x16(l6.x), b6=unpackHalf2x16(l6.y); acc2 = fma(vec4(a6,b6), xv6, acc2); }
+    { vec2 a7=unpackHalf2x16(l7.x), b7=unpackHalf2x16(l7.y); acc3 = fma(vec4(a7,b7), xv7, acc3); }
+    uint H8 = c8 ^ (c8 >> 8); H8 = (H8 * 34997u) & 0xffffu; H8 ^= H8 >> 7; H8 = (H8 * 56109u) & 0xffffu; uint P8 = H8 ^ (H8 >> 9); uint I8 = (P8 & 0x3ffu) | ((P8 >> 4) & 0xc00u); uvec2 l8 = lut_get(I8) ^ uvec2(((P8 << 5) | (P8 << 20)) & 0x80008000u, ((P8 << 3) | (P8 << 18)) & 0x80008000u);
+    uint H9 = c9 ^ (c9 >> 8); H9 = (H9 * 34997u) & 0xffffu; H9 ^= H9 >> 7; H9 = (H9 * 56109u) & 0xffffu; uint P9 = H9 ^ (H9 >> 9); uint I9 = (P9 & 0x3ffu) | ((P9 >> 4) & 0xc00u); uvec2 l9 = lut_get(I9) ^ uvec2(((P9 << 5) | (P9 << 20)) & 0x80008000u, ((P9 << 3) | (P9 << 18)) & 0x80008000u);
+    uint H10 = c10 ^ (c10 >> 8); H10 = (H10 * 34997u) & 0xffffu; H10 ^= H10 >> 7; H10 = (H10 * 56109u) & 0xffffu; uint P10 = H10 ^ (H10 >> 9); uint I10 = (P10 & 0x3ffu) | ((P10 >> 4) & 0xc00u); uvec2 l10 = lut_get(I10) ^ uvec2(((P10 << 5) | (P10 << 20)) & 0x80008000u, ((P10 << 3) | (P10 << 18)) & 0x80008000u);
+    uint H11 = c11 ^ (c11 >> 8); H11 = (H11 * 34997u) & 0xffffu; H11 ^= H11 >> 7; H11 = (H11 * 56109u) & 0xffffu; uint P11 = H11 ^ (H11 >> 9); uint I11 = (P11 & 0x3ffu) | ((P11 >> 4) & 0xc00u); uvec2 l11 = lut_get(I11) ^ uvec2(((P11 << 5) | (P11 << 20)) & 0x80008000u, ((P11 << 3) | (P11 << 18)) & 0x80008000u);
+    vec4 xv8 = sx4[it * 16u + 8u];
+    vec4 xv9 = sx4[it * 16u + 9u];
+    vec4 xv10 = sx4[it * 16u + 10u];
+    vec4 xv11 = sx4[it * 16u + 11u];
+    { vec2 a8=unpackHalf2x16(l8.x), b8=unpackHalf2x16(l8.y); acc0 = fma(vec4(a8,b8), xv8, acc0); }
+    { vec2 a9=unpackHalf2x16(l9.x), b9=unpackHalf2x16(l9.y); acc1 = fma(vec4(a9,b9), xv9, acc1); }
+    { vec2 a10=unpackHalf2x16(l10.x), b10=unpackHalf2x16(l10.y); acc2 = fma(vec4(a10,b10), xv10, acc2); }
+    { vec2 a11=unpackHalf2x16(l11.x), b11=unpackHalf2x16(l11.y); acc3 = fma(vec4(a11,b11), xv11, acc3); }
+    uint H12 = c12 ^ (c12 >> 8); H12 = (H12 * 34997u) & 0xffffu; H12 ^= H12 >> 7; H12 = (H12 * 56109u) & 0xffffu; uint P12 = H12 ^ (H12 >> 9); uint I12 = (P12 & 0x3ffu) | ((P12 >> 4) & 0xc00u); uvec2 l12 = lut_get(I12) ^ uvec2(((P12 << 5) | (P12 << 20)) & 0x80008000u, ((P12 << 3) | (P12 << 18)) & 0x80008000u);
+    uint H13 = c13 ^ (c13 >> 8); H13 = (H13 * 34997u) & 0xffffu; H13 ^= H13 >> 7; H13 = (H13 * 56109u) & 0xffffu; uint P13 = H13 ^ (H13 >> 9); uint I13 = (P13 & 0x3ffu) | ((P13 >> 4) & 0xc00u); uvec2 l13 = lut_get(I13) ^ uvec2(((P13 << 5) | (P13 << 20)) & 0x80008000u, ((P13 << 3) | (P13 << 18)) & 0x80008000u);
+    uint H14 = c14 ^ (c14 >> 8); H14 = (H14 * 34997u) & 0xffffu; H14 ^= H14 >> 7; H14 = (H14 * 56109u) & 0xffffu; uint P14 = H14 ^ (H14 >> 9); uint I14 = (P14 & 0x3ffu) | ((P14 >> 4) & 0xc00u); uvec2 l14 = lut_get(I14) ^ uvec2(((P14 << 5) | (P14 << 20)) & 0x80008000u, ((P14 << 3) | (P14 << 18)) & 0x80008000u);
+    uint H15 = c15 ^ (c15 >> 8); H15 = (H15 * 34997u) & 0xffffu; H15 ^= H15 >> 7; H15 = (H15 * 56109u) & 0xffffu; uint P15 = H15 ^ (H15 >> 9); uint I15 = (P15 & 0x3ffu) | ((P15 >> 4) & 0xc00u); uvec2 l15 = lut_get(I15) ^ uvec2(((P15 << 5) | (P15 << 20)) & 0x80008000u, ((P15 << 3) | (P15 << 18)) & 0x80008000u);
+    vec4 xv12 = sx4[it * 16u + 12u];
+    vec4 xv13 = sx4[it * 16u + 13u];
+    vec4 xv14 = sx4[it * 16u + 14u];
+    vec4 xv15 = sx4[it * 16u + 15u];
+    { vec2 a12=unpackHalf2x16(l12.x), b12=unpackHalf2x16(l12.y); acc0 = fma(vec4(a12,b12), xv12, acc0); }
+    { vec2 a13=unpackHalf2x16(l13.x), b13=unpackHalf2x16(l13.y); acc1 = fma(vec4(a13,b13), xv13, acc1); }
+    { vec2 a14=unpackHalf2x16(l14.x), b14=unpackHalf2x16(l14.y); acc2 = fma(vec4(a14,b14), xv14, acc2); }
+    { vec2 a15=unpackHalf2x16(l15.x), b15=unpackHalf2x16(l15.y); acc3 = fma(vec4(a15,b15), xv15, acc3); }
+  }
+  return (acc0 + acc1) + (acc2 + acc3);
+}
+void main() {
+  uint tid = gl_LocalInvocationID.x;
+  uint ns = pc.in_dim / 576u;
+  uint row_blocks = (pc.out_dim + 127u) / 128u;
+  uint per_expert = row_blocks * ns;
+  uint gid = gl_WorkGroupID.x;
+  uint k = gid / per_expert;
+  if (k >= pc.n_exp) return;
+  uint rem = gid - k * per_expert;
+  uint rbd = rem / ns;
+  uint sl = rem - rbd * ns;
+  uint row = rbd * 128u + tid;
+  uint xbase = pc.x_off + k * pc.x_stride;
+  for (uint i = tid; i < 144u; i += 128u) {
+    uint o = xbase + (sl * 576u + i * 4u) * 4u;
+    sx4[i] = vec4(ldf(o), ldf(o + 4u), ldf(o + 8u), ldf(o + 12u));
+  }
+  barrier();
+  if (row >= pc.out_dim) return;
+  uint e = s[(pc.top_idx_off >> 2) + k];
+  uint meta_base = (pc.meta_off >> 2) + e * 4u;
+  uint r = s[meta_base + ((pc.flags & 1u) != 0u ? 1u : 0u)];
+  uint eoff = s[meta_base + ((pc.flags & 1u) != 0u ? 3u : 2u)];
+  uint rr = row & 31u;
+  uint rb = row >> 5;
+  uint tile_idx = rb * ns + sl;
+  uint tile_base = pc.pay_off + eoff + tile_idx * (576u * r);
+  vec4 acc;
+  if (r == 4u) acc = decode_r4(tile_base, rr);
+  else if (r == 5u) acc = decode_r5(tile_base, rr);
+  else if (r == 6u) acc = decode_r6(tile_base, rr);
+  else if (r == 7u) acc = decode_r7(tile_base, rr);
+  else acc = decode_r8(tile_base, rr);
+  float sum = (acc.x + acc.y) + (acc.z + acc.w);
+  float av = ldsh(pc.al_base + (e * pc.out_dim + row) * 2u);
+  s[(pc.out_off >> 2) + (k * ns + sl) * pc.out_dim + row] = floatBitsToUint(sum * (8.0 / 9.0) * av);
+}

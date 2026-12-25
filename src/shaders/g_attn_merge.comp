@@ -1,0 +1,57 @@
+#version 450
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+// Merge attention chunks with sink/ogate, then FWHT128 + sg_o_in -> o_mid.
+layout(local_size_x = 128) in;
+layout(push_constant) uniform PC {
+  uint part_o_off, part_m_off, part_l_off, sink_off, og_raw_off, sg_o_in_off;
+  uint o_unrot_off, o_mid_off, max_chunks, num_chunks;
+} pc;
+layout(std430, binding = 0) readonly buffer W { uint w[]; };
+layout(std430, binding = 1) buffer S { uint s[]; };
+layout(std430, binding = 2) readonly buffer KV { float16_t kv[]; };
+layout(std430, binding = 3) buffer ST { float st[]; };
+shared float buf[128];
+float ldf(uint off) { return uintBitsToFloat(s[off >> 2]); }
+void stf(uint off, float v) { s[off >> 2] = floatBitsToUint(v); }
+void main() {
+  uint tid = gl_LocalInvocationID.x;
+  uint h = gl_WorkGroupID.x;
+  float sink = ldf(pc.sink_off + h * 4u);
+  float mx = sink;
+  for (uint c = 0; c < pc.num_chunks; ++c) {
+    uint idx = h * pc.max_chunks + c;
+    mx = max(mx, ldf(pc.part_m_off + idx * 4u));
+  }
+  float denom = exp(sink - mx);
+  for (uint c = 0; c < pc.num_chunks; ++c) {
+    uint idx = h * pc.max_chunks + c;
+    float m = ldf(pc.part_m_off + idx * 4u);
+    float l = ldf(pc.part_l_off + idx * 4u);
+    denom += l * exp(m - mx);
+  }
+  float num = 0.0;
+  for (uint c = 0; c < pc.num_chunks; ++c) {
+    uint idx = h * pc.max_chunks + c;
+    float m = ldf(pc.part_m_off + idx * 4u);
+    float o = ldf(pc.part_o_off + (idx * 128u + tid) * 4u);
+    num += o * exp(m - mx);
+  }
+  uint didx = h * 128u + tid;
+  float og = ldf(pc.og_raw_off + didx * 4u);
+  float sig = 1.0 / (1.0 + exp(-og));
+  float unrot = (num / denom) * sig;
+  stf(pc.o_unrot_off + didx * 4u, unrot);
+  float v = unrot * ldf(pc.sg_o_in_off + didx * 4u);
+  buf[tid] = v;
+  barrier();
+  for (uint len = 1u; len < 128u; len <<= 1) {
+    float a = buf[tid];
+    float p = buf[tid ^ len];
+    float nv = ((tid & len) == 0u) ? (a + p) : (p - a);
+    barrier();
+    buf[tid] = nv;
+    barrier();
+  }
+  stf(pc.o_mid_off + didx * 4u, buf[tid] * 0.08838834764831845);
+}

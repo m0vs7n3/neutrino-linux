@@ -5,6 +5,8 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <cstdio>
+#include <cstdlib>
 
 namespace n2 {
 
@@ -106,6 +108,11 @@ bool EngineCPU::init(const FV51Weights* weights, uint32_t max_seq, uint32_t n_th
   xrot_head_h_.assign(kD, 0);
   dn_rot8_.assign(8 * kI, 0.0f);
 
+  graph_ = false;
+  if (vk_ && vk_->ok()) {
+    std::string gerr;
+    if (vk_->graph_init(*w_, max_seq_, gerr)) graph_ = true;
+  }
   passes_.clear();
   passes_.resize(48);
   for (uint32_t s = 0; s < 48; ++s) {
@@ -117,6 +124,7 @@ bool EngineCPU::init(const FV51Weights* weights, uint32_t max_seq, uint32_t n_th
     // The reference runtime sizes sliding-window caches to W + 128 = 1152
     // slots and indexes them with pos % 1152 (attention window is still 1024).
     kv.cap = local ? 1152u : max_seq_;
+    if (graph_) continue;
     const size_t kv_elems = static_cast<size_t>(kv.cap) * kK;
     kv.k.assign(kv_elems, 0);
     kv.v.assign(kv_elems, 0);
@@ -131,6 +139,7 @@ bool EngineCPU::init(const FV51Weights* weights, uint32_t max_seq, uint32_t n_th
 void EngineCPU::reset() {
   pos_ = 0;
   n_blocks_ = 0;
+  if (graph_ && vk_) vk_->graph_reset();
   for (auto& kv : passes_) {
     std::fill(kv.k_state.begin(), kv.k_state.end(), 0.0f);
     std::fill(kv.v_state.begin(), kv.v_state.end(), 0.0f);
@@ -140,6 +149,7 @@ void EngineCPU::reset() {
 }
 
 size_t EngineCPU::kv_bytes() const {
+  if (graph_ && vk_) return static_cast<size_t>(vk_->graph_kv_bytes());
   size_t total = 0;
   for (const auto& kv : passes_) {
     total += kv.k.capacity() * sizeof(fp16_t) + kv.v.capacity() * sizeof(fp16_t);
@@ -253,11 +263,8 @@ bool EngineCPU::layer_forward(uint32_t phys, uint32_t slot, bool has_mg, uint32_
   // ------------------------------------------------------------------
   // 5. QKV preparation and KV cache store
   // ------------------------------------------------------------------
-  float log_sc = 1.0f;
-  if (!local && static_cast<float>(pos + 1) > cfg.log_scaling_n_floor) {
-    log_sc = 1.0f + cfg.log_scaling_alpha *
-                        std::log(static_cast<float>(pos + 1) / cfg.log_scaling_n_floor);
-  }
+  const float log_sc = local ? 1.0f
+                             : global_log_scale(pos, cfg.log_scaling_n_floor, cfg.log_scaling_alpha);
   // Q per-head scaled L2 clip.
   for (uint32_t h = 0; h < kHq; ++h) {
     const float* qr = q_raw_.data() + h * kDh;
@@ -314,7 +321,7 @@ bool EngineCPU::layer_forward(uint32_t phys, uint32_t slot, bool has_mg, uint32_
   // Store K (per-head L2 clipped) and V (per-head unweighted RMSNorm) as fp16.
   uint32_t cache_slot;
   if (local) {
-    cache_slot = pos % 1152u;
+    cache_slot = local_kv_slot(pos);
   } else {
     if (pos >= kv.cap) {
       err = "position exceeds max_seq";
@@ -350,7 +357,7 @@ bool EngineCPU::layer_forward(uint32_t phys, uint32_t slot, bool has_mg, uint32_
     float mx = sink_[h];
     const uint32_t kbase = hkv * kDh;
     for (uint32_t t = start; t <= pos; ++t) {
-      const uint32_t cslot = local ? (t % 1152u) : t;
+      const uint32_t cslot = local ? local_kv_slot(t) : t;
       const fp16_t* kk = kv.k.data() + static_cast<size_t>(cslot) * kK + kbase;
       float dot = 0.0f;
       for (uint32_t d = 0; d < kDh; ++d) dot += qp[d] * static_cast<float>(kk[d]);
@@ -365,7 +372,7 @@ bool EngineCPU::layer_forward(uint32_t phys, uint32_t slot, bool has_mg, uint32_
     for (uint32_t t = start; t <= pos; ++t) {
       const float wgt = std::exp(attn_scores_[t - start] - mx);
       denom += wgt;
-      const uint32_t cslot = local ? (t % 1152u) : t;
+      const uint32_t cslot = local ? local_kv_slot(t) : t;
       const fp16_t* vv = kv.v.data() + static_cast<size_t>(cslot) * kK + kbase;
       for (uint32_t d = 0; d < kDh; ++d) oacc[d] += wgt * static_cast<float>(vv[d]);
     }
@@ -550,6 +557,11 @@ bool EngineCPU::step(uint32_t token_id, float* logits_out, std::string& err) {
   const ModelConfig& cfg = w_->cfg();
   const float eps = cfg.rms_norm_eps;
   const uint32_t pos = pos_;
+  if (graph_ && vk_) {
+    if (!vk_->graph_step(*w_, token_id, pos, logits_out, err)) return false;
+    ++pos_;
+    return true;
+  }
 
   decode_embed_and_norm(*w_, token_id, partial_.data());
   n_blocks_ = 0;

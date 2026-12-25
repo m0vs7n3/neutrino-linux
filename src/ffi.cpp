@@ -49,13 +49,13 @@ static N2Engine* create_impl(const char* weights_path, uint32_t max_seq, uint32_
     h->backend_info = "CPU";
     h->backend = 0;
   }
+  if (h->vk) h->engine.set_vulkan(h->vk.get());
   if (!h->engine.init(&h->weights, max_seq, n_threads, err)) {
     h->last_error = err;
     if (errbuf && errlen) std::snprintf(errbuf, errlen, "%s", err.c_str());
     delete h;
     return nullptr;
   }
-  if (h->vk) h->engine.set_vulkan(h->vk.get());
   if (errbuf && errlen) errbuf[0] = '\0';
   return h;
 }

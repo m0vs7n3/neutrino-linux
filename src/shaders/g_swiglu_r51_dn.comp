@@ -1,0 +1,44 @@
+#version 450
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+// SwiGLU activation from the 4 GU slice partials, then R51_128 -> fp16-rounded float.
+layout(local_size_x = 128) in;
+layout(push_constant) uniform PC { uint gu_off, sg_off, q_off, out_off; } pc;
+layout(std430, binding = 0) readonly buffer W { uint w[]; };
+layout(std430, binding = 1) buffer S { uint s[]; };
+layout(std430, binding = 2) readonly buffer KV { float16_t kv[]; };
+layout(std430, binding = 3) buffer ST { float st[]; };
+shared float buf[128];
+float ldf(uint off) { return uintBitsToFloat(s[off >> 2]); }
+float r16(float x) { return unpackHalf2x16(packHalf2x16(vec2(x, 0.0))).x; }
+void main() {
+  uint tid = gl_LocalInvocationID.x;
+  uint b = gl_WorkGroupID.x;
+  uint ek = gl_WorkGroupID.y;
+  uint gu_base = pc.gu_off + ek * (4u * 2304u * 4u);
+  float y = 0.0;
+  for (uint kk = 0; kk < 9u; ++kk) {
+    uint gidx = kk * 128u + tid;
+    uint uidx = 1152u + gidx;
+    float g = ldf(gu_base + (0u * 2304u + gidx) * 4u) + ldf(gu_base + (1u * 2304u + gidx) * 4u) +
+              ldf(gu_base + (2u * 2304u + gidx) * 4u) + ldf(gu_base + (3u * 2304u + gidx) * 4u);
+    float u = ldf(gu_base + (0u * 2304u + uidx) * 4u) + ldf(gu_base + (1u * 2304u + uidx) * 4u) +
+              ldf(gu_base + (2u * 2304u + uidx) * 4u) + ldf(gu_base + (3u * 2304u + uidx) * 4u);
+    float act = 100.0 * tanh(g * 0.25) * (1.0 / (1.0 + exp(-g))) * tanh(u * 0.04);
+    float sg = ldf(pc.sg_off + gidx * 4u);
+    float q = ldf(pc.q_off + (b * 9u + kk) * 4u);
+    y += q * (sg * act);
+  }
+  buf[tid] = y;
+  barrier();
+  for (uint len = 1u; len < 128u; len <<= 1) {
+    float a = buf[tid];
+    float p = buf[tid ^ len];
+    float nv = ((tid & len) == 0u) ? (a + p) : (p - a);
+    barrier();
+    buf[tid] = nv;
+    barrier();
+  }
+  float r = buf[tid] * 0.08838834764831845;
+  s[(pc.out_off >> 2) + ek * 1152u + b * 128u + tid] = floatBitsToUint(r16(r));
+}

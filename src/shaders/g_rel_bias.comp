@@ -1,0 +1,23 @@
+#version 450
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+layout(local_size_x = 128) in;
+layout(push_constant) uniform PC { uint rel_ready_off, rel_proj_off, rel_bias_off, pos; } pc;
+layout(std430, binding = 0) readonly buffer W { uint w[]; };
+layout(std430, binding = 1) buffer S { uint s[]; };
+layout(std430, binding = 2) readonly buffer KV { float16_t kv[]; };
+layout(std430, binding = 3) buffer ST { float st[]; };
+float ldf(uint off) { return uintBitsToFloat(s[off >> 2]); }
+void stf(uint off, float v) { s[off >> 2] = floatBitsToUint(v); }
+void main() {
+  uint tid = gl_LocalInvocationID.x;
+  uint h = gl_WorkGroupID.x;
+  uint rel_len = min(pc.pos + 1u, 1024u);
+  for (uint d = tid; d < rel_len; d += 128u) {
+    float acc = 0.0;
+    for (uint i = 0; i < 16u; ++i) {
+      acc += ldf(pc.rel_ready_off + (h * 16u + i) * 4u) * ldf(pc.rel_proj_off + (i * 1024u + d) * 4u);
+    }
+    stf(pc.rel_bias_off + (h * 1024u + d) * 4u, acc);
+  }
+}

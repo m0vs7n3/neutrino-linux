@@ -1,0 +1,39 @@
+#version 450
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+// o_raw (+ EoRA A_o@u_o) -> post-attention causal sconv -> residual/boundary.
+layout(local_size_x = 256) in;
+layout(push_constant) uniform PC {
+  uint o_raw_off, a_off, u_off, w_off, state_idx, partial_off, bs_off;
+  uint bs_slot, has_eora, dim;
+} pc;
+layout(std430, binding = 0) readonly buffer W { uint w[]; };
+layout(std430, binding = 1) buffer S { uint s[]; };
+layout(std430, binding = 2) readonly buffer KV { float16_t kv[]; };
+layout(std430, binding = 3) buffer ST { float st[]; };
+const float INV_SQRT5 = 0.44721359549995793;
+float ldf(uint off) { return uintBitsToFloat(s[off >> 2]); }
+void stf(uint off, float v) { s[off >> 2] = floatBitsToUint(v); }
+float ldsh(uint off) { uint w0 = s[off >> 2]; return unpackHalf2x16((off & 2u) != 0u ? (w0 >> 16) : w0).x; }
+void main() {
+  uint i = gl_WorkGroupID.x * 256u + gl_LocalInvocationID.x;
+  if (i >= pc.dim) return;
+  float v = ldf(pc.o_raw_off + i * 4u);
+  if (pc.has_eora != 0u) {
+    float acc = 0.0;
+    for (uint j = 0; j < 32u; ++j) acc += ldsh(pc.a_off + (i * 32u + j) * 2u) * ldf(pc.u_off + j * 4u);
+    v += acc;
+  }
+  uint sidx = pc.state_idx + i * 3u;
+  float s0 = st[sidx], s1 = st[sidx + 1u], s2 = st[sidx + 2u];
+  uint widx = pc.w_off + i * 16u;
+  float oval = (s0 * ldf(widx) + s1 * ldf(widx + 4u) + s2 * ldf(widx + 8u) + v * ldf(widx + 12u) + v) * INV_SQRT5;
+  st[sidx] = s1; st[sidx + 1u] = s2; st[sidx + 2u] = v;
+  float old_part = ldf(pc.partial_off + i * 4u);
+  if (pc.bs_slot != 0xffffffffu) {
+    stf(pc.bs_off + (pc.bs_slot * pc.dim + i) * 4u, old_part);
+    stf(pc.partial_off + i * 4u, oval);
+  } else {
+    stf(pc.partial_off + i * 4u, old_part + oval);
+  }
+}

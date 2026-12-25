@@ -1,0 +1,85 @@
+#version 450
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+layout(local_size_x = 128) in;
+layout(push_constant) uniform PC {
+  uint k_raw_off, v_raw_off, xnorm1_off, xnorm2_off;
+  uint k_w_off, v_w_off, k_sw_off, k_wp_off, v_sw_off, v_wp_off;
+  uint k_state_idx, v_state_idx, cache_base_half, cache_cap, pos, flags;
+} pc;
+layout(std430, binding = 0) readonly buffer W { uint w[]; };
+layout(std430, binding = 1) buffer S { uint s[]; };
+layout(std430, binding = 2) buffer KV { float16_t kv[]; };
+layout(std430, binding = 3) buffer ST { float st[]; };
+shared float red[128];
+shared float dk[4];
+shared float dv[4];
+const float INV_SQRT5 = 0.44721359549995793;
+const float INV_SQRT3 = 0.3333333333333333;
+const float QK_CLIP = 22.627416997969522;
+float ldf(uint off) { return uintBitsToFloat(s[off >> 2]); }
+float reduce128(uint tid, float v) {
+  red[tid] = v; barrier();
+  for (uint stp = 64u; stp > 0u; stp >>= 1) { if (tid < stp) red[tid] += red[tid + stp]; barrier(); }
+  return red[0];
+}
+void main() {
+  uint tid = gl_LocalInvocationID.x;
+  uint hkv = gl_WorkGroupID.x;
+  uint pos = pc.pos;
+  bool is_global = (pc.flags & 1u) != 0u;
+  uint dim = hkv * 128u + tid;
+  uint slot = is_global ? pos : (pos % 1152u);
+  float eps = 1e-6;
+  float kcur = ldf(pc.k_raw_off + dim * 4u);
+  float vcur = ldf(pc.v_raw_off + dim * 4u);
+  uint ks = pc.k_state_idx + dim * 3u;
+  uint vs = pc.v_state_idx + dim * 3u;
+  float ks0 = st[ks], ks1 = st[ks + 1u], ks2 = st[ks + 2u];
+  float vs0 = st[vs], vs1 = st[vs + 1u], vs2 = st[vs + 2u];
+  float kout, vout;
+  if (!is_global) {
+    uint kw = pc.k_w_off + dim * 16u;
+    uint vw = pc.v_w_off + dim * 16u;
+    kout = (ks0 * ldf(kw) + ks1 * ldf(kw + 4u) + ks2 * ldf(kw + 8u) + kcur * ldf(kw + 12u) + kcur) * INV_SQRT5;
+    vout = (vs0 * ldf(vw) + vs1 * ldf(vw + 4u) + vs2 * ldf(vw + 8u) + vcur * ldf(vw + 12u) + vcur) * INV_SQRT5;
+  } else {
+    for (uint t = 0; t < 4u; ++t) {
+      float sk = 0.0, sv = 0.0;
+      for (uint i = tid; i < 2304u; i += 128u) {
+        sk += ldf(pc.xnorm1_off + i * 4u) * ldf(pc.k_wp_off + ((hkv * 4u + t) * 2304u + i) * 4u);
+        sv += ldf(pc.xnorm2_off + i * 4u) * ldf(pc.v_wp_off + ((hkv * 4u + t) * 2304u + i) * 4u);
+      }
+      float rk = reduce128(tid, sk);
+      barrier();
+      float rv = reduce128(tid, sv);
+      barrier();
+      if (tid == 0u) { dk[t] = rk; dv[t] = rv; }
+      barrier();
+    }
+    float kd0 = ldf(pc.k_sw_off + (0u * 1024u + dim) * 4u) + dk[0];
+    float kd1 = ldf(pc.k_sw_off + (1u * 1024u + dim) * 4u) + dk[1];
+    float kd2 = ldf(pc.k_sw_off + (2u * 1024u + dim) * 4u) + dk[2];
+    float kd3 = ldf(pc.k_sw_off + (3u * 1024u + dim) * 4u) + dk[3];
+    float vd0 = ldf(pc.v_sw_off + (0u * 1024u + dim) * 4u) + dv[0];
+    float vd1 = ldf(pc.v_sw_off + (1u * 1024u + dim) * 4u) + dv[1];
+    float vd2 = ldf(pc.v_sw_off + (2u * 1024u + dim) * 4u) + dv[2];
+    float vd3 = ldf(pc.v_sw_off + (3u * 1024u + dim) * 4u) + dv[3];
+    // Dynamic global sconv uses reversed tap order (cur*d0 + s2*d1 + s1*d2 + s0*d3 + cur) / 3.
+    kout = (kcur * kd0 + ks2 * kd1 + ks1 * kd2 + ks0 * kd3 + kcur) * INV_SQRT3;
+    vout = (vcur * vd0 + vs2 * vd1 + vs1 * vd2 + vs0 * vd3 + vcur) * INV_SQRT3;
+  }
+  // Update conv state (oldest..newest).
+  st[ks] = ks1; st[ks + 1u] = ks2; st[ks + 2u] = kcur;
+  st[vs] = vs1; st[vs + 1u] = vs2; st[vs + 2u] = vcur;
+  // K per-head L2 clip.
+  float kss = reduce128(tid, kout * kout);
+  float kfac = min(1.0, QK_CLIP / (sqrt(kss) + 1e-6));
+  barrier();
+  kv[pc.cache_base_half + slot * 1024u + dim] = float16_t(kout * kfac);
+  // V per-head unweighted RMSNorm.
+  float vss = reduce128(tid, vout * vout);
+  float vfac = 1.0 / sqrt(vss / 128.0 + eps);
+  barrier();
+  kv[pc.cache_base_half + pc.cache_cap * 1024u + slot * 1024u + dim] = float16_t(vout * vfac);
+}

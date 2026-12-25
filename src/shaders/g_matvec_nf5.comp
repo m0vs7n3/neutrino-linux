@@ -1,0 +1,59 @@
+#version 450
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+layout(local_size_x = 64) in;
+layout(push_constant) uniform PC { uint pay_off, sc_off, x_off, out_off, out_dim, in_dim; } pc;
+layout(std430, binding = 0) readonly buffer W { uint pay[]; };
+layout(std430, binding = 1) buffer S { uint s[]; };
+layout(std430, binding = 2) readonly buffer KV { float16_t kv[]; };
+layout(std430, binding = 3) buffer ST { float st[]; };
+shared float sx[2304];
+shared float sNF5[32];
+const float NF5[32] = float[32](-3.26171875, -2.69140625, -2.318359375, -2.029296875, -1.7880859375, -1.5771484375, -1.3876953125, -1.212890625, -1.0498046875, -0.8955078125, -0.748046875, -0.60546875, -0.46728515625, -0.331787109375, -0.1983642578125, -0.06597900390625, 0.06597900390625, 0.1983642578125, 0.331787109375, 0.46728515625, 0.60546875, 0.748046875, 0.8955078125, 1.0498046875, 1.212890625, 1.3876953125, 1.5771484375, 1.7880859375, 2.029296875, 2.318359375, 2.69140625, 3.26171875);
+float ldf(uint off) { return uintBitsToFloat(s[off >> 2]); }
+float ldsh(uint off) {
+  uint w = s[off >> 2];
+  return unpackHalf2x16((off & 2u) != 0u ? (w >> 16) : w).x;
+}
+float ldhw(uint byte_off) {
+  uint w = pay[byte_off >> 2];
+  return unpackHalf2x16((byte_off & 2u) != 0u ? (w >> 16) : w).x;
+}
+void main() {
+  uint tid = gl_LocalInvocationID.x;
+  if (tid < 32u) sNF5[tid] = NF5[tid];
+  uint in_dim = pc.in_dim;
+  for (uint i = tid; i < in_dim; i += 64u) sx[i] = ldf(pc.x_off + i * 4u);
+  barrier();
+  uint row = gl_WorkGroupID.x * 64u + tid;
+  if (row >= pc.out_dim) return;
+  uint rb = row >> 5;
+  uint rr = row & 31u;
+  uint ng = in_dim >> 6;
+  float total = 0.0;
+  for (uint g = 0; g < ng; ++g) {
+    uint tile = rb * ng + g;
+    uint tb = pc.pay_off + tile * 1280u;
+    uint lo0 = tb + (rr << 4);
+    uint lo1 = tb + 512u + (rr << 4);
+    uint hb = tb + 1024u + (rr << 3);
+    uint hw0 = pay[hb >> 2];
+    uint hw1 = pay[(hb >> 2) + 1u];
+    float acc = 0.0;
+    for (uint c = 0; c < 2u; ++c) {
+      uint lo = (c == 0u) ? lo0 : lo1;
+      uint hw = (c == 0u) ? hw0 : hw1;
+      for (uint w = 0; w < 4u; ++w) {
+        uint v = pay[(lo + w * 4u) >> 2];
+        uint hbyte = (hw >> (w * 8u)) & 255u;
+        uint col = (g << 6) + (c << 5) + (w << 3);
+        for (uint j = 0; j < 8u; ++j) {
+          uint code = ((v >> (4u * j)) & 15u) | (((hbyte >> j) & 1u) << 4);
+          acc += sNF5[code] * sx[col + j];
+        }
+      }
+    }
+    total += acc * ldsh(pc.sc_off + (tile * 32u + rr) * 2u);
+  }
+  s[(pc.out_off >> 2) + row] = floatBitsToUint(total);
+}

@@ -1,0 +1,30 @@
+#version 450
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+layout(local_size_x = 256) in;
+layout(push_constant) uniform PC {
+  uint dn_off, topw_off, w_off, state_idx, partial_off, dim;
+} pc;
+layout(std430, binding = 0) readonly buffer W { uint w[]; };
+layout(std430, binding = 1) buffer S { uint s[]; };
+layout(std430, binding = 2) readonly buffer KV { float16_t kv[]; };
+layout(std430, binding = 3) buffer ST { float st[]; };
+const float INV_SQRT5 = 0.44721359549995793;
+float ldf(uint off) { return uintBitsToFloat(s[off >> 2]); }
+void stf(uint off, float v) { s[off >> 2] = floatBitsToUint(v); }
+void main() {
+  uint i = gl_WorkGroupID.x * 256u + gl_LocalInvocationID.x;
+  if (i >= pc.dim) return;
+  float moe = 0.0;
+  for (uint k = 0; k < 8u; ++k) {
+    float wk = ldf(pc.topw_off + k * 4u);
+    uint base = pc.dn_off + (k * 2u * pc.dim) * 4u;
+    moe += wk * (ldf(base + i * 4u) + ldf(base + (pc.dim + i) * 4u));
+  }
+  uint sidx = pc.state_idx + i * 3u;
+  float s0 = st[sidx], s1 = st[sidx + 1u], s2 = st[sidx + 2u];
+  uint widx = pc.w_off + i * 16u;
+  float conv = (s0 * ldf(widx) + s1 * ldf(widx + 4u) + s2 * ldf(widx + 8u) + moe * ldf(widx + 12u) + moe) * INV_SQRT5;
+  st[sidx] = s1; st[sidx + 1u] = s2; st[sidx + 2u] = moe;
+  stf(pc.partial_off + i * 4u, ldf(pc.partial_off + i * 4u) + conv);
+}

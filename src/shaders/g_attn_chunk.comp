@@ -1,0 +1,80 @@
+#version 450
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+// One workgroup per (query head, 128-token chunk): computes chunk max, sumexp, partial weighted V.
+layout(local_size_x = 128) in;
+layout(push_constant) uniform PC {
+  uint q_ready_off, rel_bias_off, part_o_off, part_m_off, part_l_off;
+  uint kv_base_half, cache_cap, pos, max_chunks, is_local;
+} pc;
+layout(std430, binding = 0) readonly buffer W { uint w[]; };
+layout(std430, binding = 1) buffer S { uint s[]; };
+layout(std430, binding = 2) readonly buffer KV { float16_t kv[]; };
+layout(std430, binding = 3) buffer ST { float st[]; };
+shared float sc[128];
+shared float sw[128];
+shared float red[128];
+shared float qsh[128];
+float ldf(uint off) { return uintBitsToFloat(s[off >> 2]); }
+void main() {
+  uint tid = gl_LocalInvocationID.x;
+  uint h = gl_WorkGroupID.x;
+  uint chunk = gl_WorkGroupID.y;
+  uint pos = pc.pos;
+  bool local = pc.is_local != 0u;
+  uint win_start = local ? (pos >= 1023u ? pos - 1023u : 0u) : 0u;
+  uint chunk_start = win_start + chunk * 128u;
+  if (chunk_start >= pos + 1u) return;
+  uint end = min(pos + 1u, chunk_start + 128u);
+  uint hkv = h / 3u;
+  qsh[tid] = ldf(pc.q_ready_off + (h * 128u + tid) * 4u);
+  barrier();
+  uint tok = chunk_start + tid;
+  bool valid = tok < end;
+  float score = -1.0e30;
+  if (valid) {
+    uint slot = local ? (tok % 1152u) : tok;
+    uint kb = pc.kv_base_half + slot * 1024u + hkv * 128u;
+    float dot = 0.0;
+    for (uint d = 0; d < 128u; ++d) dot += qsh[d] * float(kv[kb + d]);
+    score = dot * 0.08838834764831845;
+    uint dist = pos - tok;
+    if (dist < 1024u) score += ldf(pc.rel_bias_off + (h * 1024u + dist) * 4u);
+  }
+  sc[tid] = score;
+  red[tid] = score;
+  barrier();
+  for (uint stp = 64u; stp > 0u; stp >>= 1) {
+    if (tid < stp) red[tid] = max(red[tid], red[tid + stp]);
+    barrier();
+  }
+  float mx = red[0];
+  float wgt = exp(score - mx);
+  sw[tid] = wgt;
+  red[tid] = wgt;
+  barrier();
+  for (uint stp = 64u; stp > 0u; stp >>= 1) {
+    if (tid < stp) red[tid] += red[tid + stp];
+    barrier();
+  }
+  if (tid == 0u) {
+    uint idx = h * pc.max_chunks + chunk;
+    s[(pc.part_m_off >> 2) + idx] = floatBitsToUint(mx);
+    s[(pc.part_l_off >> 2) + idx] = floatBitsToUint(red[0]);
+  }
+  // Each thread owns one head-dim d and sums over the chunk.
+  float acc = 0.0;
+  uint d = tid;
+  uint vb_base = pc.kv_base_half + pc.cache_cap * 1024u;
+  uint jmax = end - chunk_start;
+  for (uint j = 0; j < jmax; ++j) {
+    float wj = sw[j];
+    if (wj > 0.0) {
+      uint tj = chunk_start + j;
+      uint slot = local ? (tj % 1152u) : tj;
+      acc += wj * float(kv[vb_base + slot * 1024u + hkv * 128u + d]);
+    }
+  }
+  uint oidx = (h * pc.max_chunks + chunk) * 128u + d;
+  s[(pc.part_o_off >> 2) + oidx] = floatBitsToUint(acc);
+}

@@ -1,0 +1,32 @@
+#version 450
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+// x_norm[i] = x[i] * rsqrt(mean(x^2) + eps) * w[i]  (all fp32 in scratch)
+layout(local_size_x = 256) in;
+layout(push_constant) uniform PC { uint x_off, w_off, out_off, dim, flags; float eps; } pc;
+layout(std430, binding = 1) buffer S { uint s[]; };
+layout(std430, binding = 2) readonly buffer KV { float16_t kv[]; };
+layout(std430, binding = 3) buffer ST { float st[]; };
+shared float red[256];
+float ldf(uint off) { return uintBitsToFloat(s[off >> 2]); }
+void stf(uint off, float v) { s[off >> 2] = floatBitsToUint(v); }
+void main() {
+  uint tid = gl_LocalInvocationID.x;
+  uint dim = pc.dim;
+  float sum = 0.0;
+  for (uint i = tid; i < dim; i += 256u) {
+    float v = ldf(pc.x_off + i * 4u);
+    sum += v * v;
+  }
+  red[tid] = sum;
+  barrier();
+  for (uint stp = 128u; stp > 0u; stp >>= 1) {
+    if (tid < stp) red[tid] += red[tid + stp];
+    barrier();
+  }
+  float inv = 1.0 / sqrt(red[0] / float(dim) + pc.eps);
+  for (uint i = tid; i < dim; i += 256u) {
+    float v = ldf(pc.x_off + i * 4u) * inv * ldf(pc.w_off + i * 4u);
+    stf(pc.out_off + i * 4u, v);
+  }
+}

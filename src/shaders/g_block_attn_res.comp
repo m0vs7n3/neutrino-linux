@@ -1,0 +1,81 @@
+#version 450
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+// Block attention residual: candidates = bs_buf[base_row + 0..n_rows-1] then partial.
+// One workgroup per query vector (queries contiguous; n_q may be 1, 3 or 48 for msgs12).
+layout(local_size_x = 256) in;
+layout(push_constant) uniform PC {
+  uint bs_off, partial_off, query_off, out_off;
+  uint base_row, n_rows, n_q, dim;
+  float eps;
+} pc;
+layout(std430, binding = 1) buffer S { uint s[]; };
+layout(std430, binding = 2) readonly buffer KV { float16_t kv[]; };
+layout(std430, binding = 3) buffer ST { float st[]; };
+shared float red[256];
+shared float inv_rms[6];
+shared float logits[8];
+shared float probs[6];
+float ldf(uint off) { return uintBitsToFloat(s[off >> 2]); }
+void stf(uint off, float v) { s[off >> 2] = floatBitsToUint(v); }
+const float INV_SQRT_2304 = 0.020833333333333332; // 1/48
+void main() {
+  uint tid = gl_LocalInvocationID.x;
+  uint q = gl_WorkGroupID.x;
+  uint dim = pc.dim;
+  uint nc = pc.n_rows + 1u;
+  // Candidate offsets (float byte offsets).
+  uint cand_off[6];
+  for (uint k = 0; k < pc.n_rows; ++k) cand_off[k] = pc.bs_off + (pc.base_row + k) * dim * 4u;
+  cand_off[pc.n_rows] = pc.partial_off;
+  // Inverse RMS for each candidate.
+  for (uint k = 0; k < nc; ++k) {
+    float sum = 0.0;
+    for (uint i = tid; i < dim; i += 256u) {
+      float v = ldf(cand_off[k] + i * 4u);
+      sum += v * v;
+    }
+    red[tid] = sum;
+    barrier();
+    for (uint stp = 128u; stp > 0u; stp >>= 1) {
+      if (tid < stp) red[tid] += red[tid + stp];
+      barrier();
+    }
+    if (tid == 0u) inv_rms[k] = 1.0 / sqrt(red[0] / float(dim) + pc.eps);
+    barrier();
+  }
+  // Logits for this query.
+  uint qoff = pc.query_off + q * dim * 4u;
+  float q_local[9];
+  for (uint j = 0; j < 9u; ++j) q_local[j] = 0.0;
+  if (q < pc.n_q) {
+    for (uint k = 0; k < nc; ++k) {
+      float dot = 0.0;
+      for (uint i = tid; i < dim; i += 256u) {
+        dot += ldf(qoff + i * 4u) * ldf(cand_off[k] + i * 4u);
+      }
+      red[tid] = dot;
+      barrier();
+      for (uint stp = 128u; stp > 0u; stp >>= 1) {
+        if (tid < stp) red[tid] += red[tid + stp];
+        barrier();
+      }
+      if (tid == 0u) logits[k] = red[0] * inv_rms[k] * INV_SQRT_2304;
+      barrier();
+    }
+    if (tid == 0u) {
+      float mx = logits[0];
+      for (uint k = 1u; k < nc; ++k) mx = max(mx, logits[k]);
+      float denom = 0.0;
+      for (uint k = 0; k < nc; ++k) { probs[k] = exp(logits[k] - mx); denom += probs[k]; }
+      for (uint k = 0; k < nc; ++k) probs[k] /= denom;
+    }
+    barrier();
+    uint ooff = pc.out_off + q * dim * 4u;
+    for (uint i = tid; i < dim; i += 256u) {
+      float acc = 0.0;
+      for (uint k = 0; k < nc; ++k) acc += probs[k] * ldf(cand_off[k] + i * 4u) * inv_rms[k];
+      stf(ooff + i * 4u, acc);
+    }
+  }
+}

@@ -1,0 +1,60 @@
+#version 450
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+layout(local_size_x = 64) in;
+layout(push_constant) uniform PC { uint pay_off, sc_off, x_off, out_off, out_dim, in_dim; } pc;
+layout(std430, binding = 0) readonly buffer W { uint pay[]; };
+layout(std430, binding = 1) buffer S { uint s[]; };
+layout(std430, binding = 2) readonly buffer KV { float16_t kv[]; };
+layout(std430, binding = 3) buffer ST { float st[]; };
+shared float sx[2304];
+shared float sNF3[8];
+const float NF3[8] = float[8](-2.15234375, -1.34375, -0.755859375, -0.2451171875, 0.2451171875, 0.755859375, 1.34375, 2.15234375);
+float ldf(uint off) { return uintBitsToFloat(s[off >> 2]); }
+float ldsh(uint off) {
+  uint w = s[off >> 2];
+  return unpackHalf2x16((off & 2u) != 0u ? (w >> 16) : w).x;
+}
+float ldhw(uint byte_off) {
+  uint w = pay[byte_off >> 2];
+  return unpackHalf2x16((byte_off & 2u) != 0u ? (w >> 16) : w).x;
+}
+void main() {
+  uint tid = gl_LocalInvocationID.x;
+  if (tid < 8u) sNF3[tid] = NF3[tid];
+  uint in_dim = pc.in_dim;
+  for (uint i = tid; i < in_dim; i += 64u) sx[i] = ldf(pc.x_off + i * 4u);
+  barrier();
+  uint row = gl_WorkGroupID.x * 64u + tid;
+  if (row >= pc.out_dim) return;
+  uint rb = row >> 5;
+  uint rr = row & 31u;
+  uint ng = in_dim >> 7;
+  float total = 0.0;
+  for (uint g = 0; g < ng; ++g) {
+    uint tile = rb * ng + g;
+    uint tb = pc.pay_off + tile * 1536u + (rr << 4);
+    uint lo[8];
+    for (uint w = 0; w < 4u; ++w) {
+      lo[w] = pay[(tb + w * 4u) >> 2];
+      lo[4u + w] = pay[(tb + 512u + w * 4u) >> 2];
+    }
+    uint hi[4];
+    for (uint w = 0; w < 4u; ++w) hi[w] = pay[(tb + 1024u + w * 4u) >> 2];
+    float acc = 0.0;
+    for (uint w = 0; w < 8u; ++w) {
+      uint lv = lo[w];
+      uint hword = (hi[w >> 1] >> ((w & 1u) * 16u)) & 0xffffu;
+      uint col = (g << 7) + (w << 4);
+      for (uint n = 0; n < 8u; ++n) {
+        uint nib = (lv >> (4u * n)) & 15u;
+        uint h2 = (hword >> (2u * n)) & 3u;
+        uint ce = (nib & 3u) | ((h2 & 1u) << 2);
+        uint co = ((nib >> 2) & 3u) | (((h2 >> 1) & 1u) << 2);
+        acc += sNF3[ce] * sx[col + 2u * n] + sNF3[co] * sx[col + 2u * n + 1u];
+      }
+    }
+    total += acc * ldsh(pc.sc_off + (tile * 32u + rr) * 2u);
+  }
+  s[(pc.out_off >> 2) + row] = floatBitsToUint(total);
+}

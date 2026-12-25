@@ -15,6 +15,34 @@ set(SHADER_SRCS
   ${CMAKE_SOURCE_DIR}/src/shaders/matvec_nf5.comp
   ${CMAKE_SOURCE_DIR}/src/shaders/matvec_nf3.comp
   ${CMAKE_SOURCE_DIR}/src/shaders/matvec_hyb.comp
+  ${CMAKE_SOURCE_DIR}/src/shaders/g_attn_chunk.comp
+  ${CMAKE_SOURCE_DIR}/src/shaders/g_attn_prep.comp
+  ${CMAKE_SOURCE_DIR}/src/shaders/g_block_mg_rot.comp
+  ${CMAKE_SOURCE_DIR}/src/shaders/g_oproj_fused.comp
+  ${CMAKE_SOURCE_DIR}/src/shaders/g_attn_merge.comp
+  ${CMAKE_SOURCE_DIR}/src/shaders/g_block_attn_res.comp
+  ${CMAKE_SOURCE_DIR}/src/shaders/g_copy.comp
+  ${CMAKE_SOURCE_DIR}/src/shaders/g_eora_add.comp
+  ${CMAKE_SOURCE_DIR}/src/shaders/g_head_t0.comp
+  ${CMAKE_SOURCE_DIR}/src/shaders/g_head_t3.comp
+  ${CMAKE_SOURCE_DIR}/src/shaders/g_hyb_multi.comp
+  ${CMAKE_SOURCE_DIR}/src/shaders/g_kv_sconv_store.comp
+  ${CMAKE_SOURCE_DIR}/src/shaders/g_lora_b.comp
+  ${CMAKE_SOURCE_DIR}/src/shaders/g_matvec_nf3.comp
+  ${CMAKE_SOURCE_DIR}/src/shaders/g_matvec_nf4.comp
+  ${CMAKE_SOURCE_DIR}/src/shaders/g_matvec_nf5.comp
+  ${CMAKE_SOURCE_DIR}/src/shaders/g_message_gate_down.comp
+  ${CMAKE_SOURCE_DIR}/src/shaders/g_message_gate_up.comp
+  ${CMAKE_SOURCE_DIR}/src/shaders/g_o_h8q3.comp
+  ${CMAKE_SOURCE_DIR}/src/shaders/g_oproj_sconv.comp
+  ${CMAKE_SOURCE_DIR}/src/shaders/g_qkv_prep_heads.comp
+  ${CMAKE_SOURCE_DIR}/src/shaders/g_r51.comp
+  ${CMAKE_SOURCE_DIR}/src/shaders/g_reduce_sconv_resid.comp
+  ${CMAKE_SOURCE_DIR}/src/shaders/g_rel_bias.comp
+  ${CMAKE_SOURCE_DIR}/src/shaders/g_rmsnorm.comp
+  ${CMAKE_SOURCE_DIR}/src/shaders/g_router_scores.comp
+  ${CMAKE_SOURCE_DIR}/src/shaders/g_router_top8.comp
+  ${CMAKE_SOURCE_DIR}/src/shaders/g_swiglu_r51_dn.comp
 )
 set(SHADER_INCS)
 foreach(sh ${SHADER_SRCS})
@@ -25,6 +53,15 @@ foreach(sh ${SHADER_SRCS})
     COMMAND glslc --target-env=vulkan1.3 -O -mfmt=c ${sh} -o ${inc}
     DEPENDS ${sh}
     COMMENT "glslc ${nm}.comp -> ${nm}.inc")
+  list(APPEND SHADER_INCS ${inc})
+endforeach()
+foreach(R 4 5 6 7 8)
+  set(inc ${SPV_DIR}/matvec_hyb32_r${R}.inc)
+  add_custom_command(
+    OUTPUT ${inc}
+    COMMAND glslc --target-env=vulkan1.3 -O -DHYB_R=${R} -mfmt=c ${CMAKE_SOURCE_DIR}/src/shaders/matvec_hyb32.comp -o ${inc}
+    DEPENDS ${CMAKE_SOURCE_DIR}/src/shaders/matvec_hyb32.comp
+    COMMENT "glslc matvec_hyb32.comp R=${R} -> matvec_hyb32_r${R}.inc")
   list(APPEND SHADER_INCS ${inc})
 endforeach()
 add_custom_target(neutrino_shaders DEPENDS ${SHADER_INCS})
@@ -70,3 +107,15 @@ add_executable(test_vulkan
 )
 target_compile_options(test_vulkan PRIVATE -O2 -Wall -Wextra -Wno-unused-parameter)
 target_link_libraries(test_vulkan PRIVATE neutrino_core)
+
+add_executable(test_graph
+  tests/test_graph.cpp
+)
+target_compile_options(test_graph PRIVATE -O2 -Wall -Wextra -Wno-unused-parameter)
+target_link_libraries(test_graph PRIVATE neutrino_core)
+
+add_executable(bench_graph
+  tests/bench_graph.cpp
+)
+target_compile_options(bench_graph PRIVATE -O2 -Wall -Wextra -Wno-unused-parameter)
+target_link_libraries(bench_graph PRIVATE neutrino_core)

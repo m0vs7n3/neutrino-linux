@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <string>
+#include <cstdint>
 #include <unordered_map>
 #include <vector>
 
@@ -43,6 +44,16 @@ class VulkanBackend {
   // Writes raw head rows t1/t2/t3 to out_floats()[0 .. n4+n3+nt-1].
   bool lm_head_raw(const FV51Weights& w, const float* xr, std::string& err);
   const float* out_floats() const { return out_map_; }
+  // Full GPU-resident token graph (single command buffer per token).
+  bool graph_init(const FV51Weights& w, uint32_t max_seq, std::string& err);
+  bool graph_step(const FV51Weights& w, uint32_t token_id, uint32_t pos, float* logits_out,
+                  std::string& err);
+  void graph_reset();
+  uint64_t graph_kv_bytes() const;
+  double graph_last_step_ms() const;
+  std::string graph_info() const;
+  bool graph_ok() const { return graph_ok_; }
+
 
  private:
   struct GpuSpan {
@@ -61,6 +72,8 @@ class VulkanBackend {
   uint64_t batch_count_ = 0;
   std::unordered_map<const void*, GpuSpan> spans_;
   float* out_map_ = nullptr;
+  bool graph_ok_ = false;
+  std::string graph_info_;
 };
 
 }  // namespace n2

@@ -1,0 +1,36 @@
+#version 450
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+layout(local_size_x = 128) in;
+layout(push_constant) uniform PC { uint o_mid_off, q3_off, o_rot_off; } pc;
+layout(std430, binding = 0) readonly buffer W { uint w[]; };
+layout(std430, binding = 1) buffer S { uint s[]; };
+layout(std430, binding = 2) readonly buffer KV { float16_t kv[]; };
+layout(std430, binding = 3) buffer ST { float st[]; };
+float ldf(uint off) { return uintBitsToFloat(s[off >> 2]); }
+void main() {
+  uint d = gl_LocalInvocationID.x;
+  float arr[3][8];
+  for (uint g = 0; g < 3u; ++g) {
+    for (uint j = 0; j < 8u; ++j) arr[g][j] = ldf(pc.o_mid_off + ((g * 8u + j) * 128u + d) * 4u);
+    for (uint len = 1u; len < 8u; len <<= 1) {
+      for (uint j = 0; j < 8u; j += (len << 1)) {
+        for (uint k = 0; k < len; ++k) {
+          float a = arr[g][j + k];
+          float b = arr[g][j + k + len];
+          arr[g][j + k] = a + b;
+          arr[g][j + k + len] = a - b;
+        }
+      }
+    }
+    for (uint j = 0; j < 8u; ++j) arr[g][j] *= 0.3535533905932738;
+  }
+  for (uint g2 = 0; g2 < 3u; ++g2) {
+    for (uint j = 0; j < 8u; ++j) {
+      float v = 0.0;
+      for (uint g = 0; g < 3u; ++g) v += ldf(pc.q3_off + (g2 * 3u + g) * 4u) * arr[g][j];
+      float hv = unpackHalf2x16(packHalf2x16(vec2(v, 0.0))).x;
+      s[(pc.o_rot_off >> 2) + (g2 * 8u + j) * 128u + d] = floatBitsToUint(hv);
+    }
+  }
+}

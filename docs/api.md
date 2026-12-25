@@ -1,0 +1,324 @@
+# Neutrino-2 OpenAI-compatible API (`neutrino serve`)
+
+`tools/neutrino.py serve` (installed as `~/.local/bin/neutrino`) exposes the
+native C++/Vulkan/CPU engine behind a small, dependency-free Python HTTP server.
+The default listen address is `127.0.0.1:8000` (deliberately **not** 8080/8090,
+which are used by other local services).
+
+```bash
+.venv/bin/python tools/neutrino.py serve --backend cpu --ctx 1024 --port 8000
+# or, after scripts/install_local.sh:
+~/.local/bin/neutrino serve --config ~/.config/neutrino/config.toml
+```
+
+## CLI and configuration
+
+```text
+neutrino --version              # neutrino-linux 0.2.0
+neutrino --help
+neutrino serve --help
+```
+
+Global / common options (also available on each subcommand):
+
+| Option | Meaning |
+|---|---|
+| `--config PATH` | TOML config file (default `~/.config/neutrino/config.toml` if it exists; missing default is ignored, explicit missing path is an error) |
+| `--weights PATH` | Model weights (env `NEUTRINO_WEIGHTS`) |
+| `--lib PATH` | `libneutrino_ffi.so` (env `NEUTRINO_LIB`) |
+| `--ctx N` | KV context length (default 8192) |
+| `--threads N` | CPU threads (default 4) |
+| `--backend cpu\|vulkan\|auto` | Inference backend (default `auto`) |
+
+`serve`-specific options:
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--host ADDR` | `127.0.0.1` | Bind address |
+| `--port PORT` | `8000` (env `NEUTRINO_PORT`) | Listen port |
+| `--effort EFFORT` | `medium` | Default reasoning effort |
+| `--max-tokens N` | `1024` | Default `max_tokens` when a client omits it |
+| `--api-key KEY` | none (env `NEUTRINO_API_KEY`) | Require `Authorization: Bearer KEY`; `--api-key ""` disables |
+| `--queue-timeout SECONDS` | `120` | Max wait for the single generation slot; `0` means fail immediately if busy |
+| `--cors-origin ORIGIN` | `*` | `Access-Control-Allow-Origin` value |
+| `--log-json` | off | One JSON object per request line on stderr |
+| `--max-body-bytes N` | `33554432` (32 MiB) | Request body limit, returns HTTP 413 above it |
+| `--max-new-ceiling N` | none | Optional cap on requested `max_tokens` / `max_completion_tokens` / `max_output_tokens` (clamped) |
+| `--client-timeout SECONDS` | `60` | Socket read/write timeout |
+| `--warmup` | off | Run one tiny model step before printing serving/ready |
+
+Precedence for configurable values: CLI flag > environment variable > config
+file > built-in default. Supported config keys (top-level or under a `[server]`
+table):
+
+```toml
+# ~/.config/neutrino/config.toml
+host = "127.0.0.1"
+port = 8000
+ctx = 8192
+threads = 4
+backend = "auto"          # "cpu" | "vulkan" | "auto"
+effort = "medium"         # none|minimal|low|medium|high|xhigh|max
+max_tokens = 1024
+api_key = ""              # empty/absent disables auth
+queue_timeout = 120.0
+# optional extras: cors_origin, max_body_bytes, max_new_ceiling, client_timeout,
+# weights, lib
+```
+
+Environment variables: `NEUTRINO_WEIGHTS`, `NEUTRINO_LIB`,
+`NEUTRINO_API_KEY`, `NEUTRINO_PORT`, and `NEUTRINO_CONFIG` (config path).
+`NEUTRINO_HOST` is also honored for `serve`.
+
+Existing subcommands are unchanged:
+
+```bash
+neutrino chat "What is 2+2?" --no-thinking --max-tokens 16 --json
+neutrino bench "What is 2+2? Answer with the number." --backend cpu
+```
+
+`chat` and `bench` return the same `GenResult` as before (`generate()` is kept
+compatible and is implemented on top of `generate_stream()`).
+
+## HTTP endpoints
+
+| Method | Path | Description |
+|---|---|---|
+| `GET` | `/health`, `/v1/health` | Liveness/status JSON (no auth required) |
+| `GET` | `/metrics` | Prometheus text counters (no auth required) |
+| `GET` | `/v1/models`, `/models` | OpenAI model list (`neutrino-2`) |
+| `GET` | `/v1/models/neutrino-2` | Single model object (404 otherwise) |
+| `GET` | `/` | Small service description |
+| `POST` | `/v1/chat/completions`, `/chat/completions` | Chat completion, streaming or non-streaming |
+| `POST` | `/v1/completions`, `/completions` | Raw text completion, streaming or non-streaming |
+| `POST` | `/v1/responses`, `/responses` | Minimal Responses API (non-streaming; `stream:true` returns 501) |
+| `OPTIONS` | any | CORS preflight (204) |
+
+Successful responses carry `X-Request-ID` (echoing an incoming
+`X-Request-ID`, otherwise generated). Request logging goes to stderr; with
+`--log-json` each request is one JSON object containing `ts`, `request_id`,
+`method`, `path`, `endpoint`, `status`, `duration_ms`, `stream`,
+`prompt_tokens`, `completion_tokens`, `finish_reason`, `error_code`, etc.
+
+### Errors
+
+All errors use the OpenAI error envelope:
+
+```json
+{"error":{"message":"...","type":"invalid_request_error","param":null,"code":null}}
+```
+
+| Status | When |
+|---|---|
+| 400 | Invalid JSON, bad role/content, invalid parameter, context overflow (`code: "context_length_exceeded"`), empty prompt |
+| 401 | API key configured and missing/invalid (`code: "invalid_api_key"`, `WWW-Authenticate: Bearer`) |
+| 404 | Unknown path/model |
+| 405 | Unsupported method |
+| 408 | Client body read timeout |
+| 413 | Body exceeds `--max-body-bytes` (`code: "request_too_large"`) |
+| 429 | Single generation slot not available within `--queue-timeout` (`code: "queue_timeout"`, `Retry-After: 1`) |
+| 500 | Engine/generation failure; the process and model stay loaded for subsequent requests |
+| 501 | `/v1/responses` with `stream:true` |
+
+Requests are fully validated and rendered/tokenized (including the context
+length check) **before** the generation queue is acquired, so malformed or
+over-long requests never trigger model work.
+
+### `POST /v1/chat/completions`
+
+Request fields:
+
+- `messages` (required): non-empty list of `{role, content}` where `role` is
+  `system|developer|user|assistant|tool`; `content` is a string, a list of text
+  parts (strings or objects), or `null` (for assistant tool calls). Assistant
+  `tool_calls` are accepted and canonicalized for the prompt template.
+- `model`: string (informational; only `neutrino-2` is served).
+- `max_tokens` / `max_completion_tokens`: integer ≥ 1 (clamped by
+  `--max-new-ceiling` if set). The effective cap is also bounded by remaining
+  context.
+- `temperature`: number in `[0, 2]` (default 0.6).
+- `top_p`: number in `[0, 1]` (default 0.95).
+- `seed`: integer (reproducible sampling; reduced modulo `2**32`).
+- `stop`: string or list of strings. Applied to `content` with a hold-back
+  buffer: bytes of a potential stop string are never streamed, and generation
+  stops when the string is complete (`finish_reason: "stop"`).
+- `reasoning_effort`: `none|minimal|low|medium|high|xhigh|max` or numeric in
+  `[0, 0.99]`; also accepted as `reasoning.effort`. Unknown values return 400.
+- `enable_thinking`: boolean (also accepted via `chat_template_kwargs.enable_thinking`);
+  `false` suppresses thinking and the thinking budget.
+- `thinking_budget`: integer ≥ 0; overrides the automatic thinking budget.
+  When exhausted, the model is nudged with
+  `"\n\nTime to summarize and give the final answer."` plus end-thinking /
+  content markers (the same circuit breaker as before). A separate
+  token-level 8-gram repeated 4 times breaker nudges thinking earlier, and a
+  16-gram repeated 4 times breaker stops non-tool content loops.
+- `tools`: list of OpenAI function tools `{type:"function", function:{name,
+  description?, parameters?}}` (flat `{name,...}` also accepted). Validated
+  strictly (function type, non-empty unique names, string description, object
+  parameters).
+- `tool_choice`: `"none"|"auto"|"required"` or named
+  `{"type":"function","function":{"name":"..."}}` (must name a declared tool).
+  `"none"` removes tools from the prompt. `auto`/`required`/named are validated
+  and passed through; the engine has no constrained-decoding grammar to force a
+  specific tool. Parsed tool calls are returned/streamed only once complete.
+- `stream`: boolean.
+- `stream_options`: `{"include_usage": true|false}`.
+- `n`: only `1` is supported (other values return 400).
+
+Non-streaming response has the usual shape plus `fermion_stats`:
+
+```json
+{
+  "id": "chatcmpl-...", "object": "chat.completion", "created": 1798125261,
+  "model": "neutrino-2", "system_fingerprint": null,
+  "choices": [{"index": 0, "message": {"role": "assistant", "content": "42"},
+               "logprobs": null, "finish_reason": "stop"}],
+  "usage": {"prompt_tokens": 46, "completion_tokens": 2, "total_tokens": 48,
+            "prompt_tokens_details": {"cached_tokens": 0},
+            "completion_tokens_details": {}},
+  "fermion_stats": {"prompt_tokens": 46, "prefill_new_tokens": 46,
+                    "completion_tokens": 2, "prefill_s": 12.4,
+                    "decode_tok_s": 3.2, "spec_active": false,
+                    "cache_source": "cold"}
+}
+```
+
+`message` may also include `reasoning_content` and/or `tool_calls`
+(`[{"id":"call_...","type":"function","function":{"name":"...","arguments":"{...}"}}]`).
+`finish_reason` is `stop`, `length`, or `tool_calls`.
+
+#### Streaming (`stream: true`)
+
+SSE (`text/event-stream`) chunks are emitted **live, token by token** while the
+engine decodes (not after completion). Each `data: {...}` chunk has
+`object: "chat.completion.chunk"`, and the order is:
+
+1. One initial role chunk: `delta: {"role":"assistant","content":""}`.
+2. Live reasoning/content delta chunks: `delta: {"reasoning_content":"..."}` or
+   `delta: {"content":"..."}`. Tool calls are emitted only once parsed as a
+   complete delta: `delta: {"tool_calls":[{"index":0,"id":"call_...","type":"function","function":{"name":"...","arguments":"..."}}]}`.
+3. One final chunk with `delta: {}`, `finish_reason` (`stop|length|tool_calls`)
+   and `usage`.
+4. If `stream_options.include_usage` is true, one extra chunk with
+   `choices: []` and `usage`.
+5. `data: [DONE]`.
+
+If the client disconnects, the next SSE write fails, the server sets a cancel
+flag, closes the generator, and releases the engine/queue slot between tokens.
+
+### `POST /v1/completions`
+
+Raw text completion (no chat template): `prompt` (string or one-element string
+list), `max_tokens` (default 16, ≥ 1), `temperature`, `top_p`, `seed`, `stop`,
+`stream`, `stream_options.include_usage`. `echo` and `suffix` are rejected
+(400). Marker tokens truncate the completion text. Streaming emits
+`object: "text_completion"` chunks followed by finish/usage and `data: [DONE]`.
+
+### `POST /v1/responses` (minimal)
+
+Non-streaming only (`stream: true` → 501). Accepts `input` as a string, list of
+message items, or list of strings; `messages` is also accepted. `instructions`
+becomes a leading system message. `max_output_tokens` maps to `max_tokens`;
+`tools` in flat Responses form (`{"type":"function","name":...}`) are converted
+to chat tools; `reasoning.effort`, `temperature`, `top_p`, `seed`, `stop`,
+`thinking_budget`, `enable_thinking` are supported.
+
+Response object contains `id` (`resp_...`), `object: "response"`, `status`
+(`completed` or `incomplete` with `incomplete_details.reason:
+"max_output_tokens"` when `finish_reason == "length"`), `output` (message with
+`content: [{"type":"output_text","text":...}]`, plus `function_call` items for
+tool calls), a convenience top-level `output_text`, and Responses-style
+`usage` (`input_tokens`, `output_tokens`, `total_tokens`,
+`input_tokens_details`, `output_tokens_details`). `reasoning_content` is
+included at top level when present.
+
+### `GET /health` and `GET /v1/health`
+
+```json
+{"status":"ok","model":"neutrino-2","backend":"vulkan",
+ "backend_info":"...","context_window":8192,"version":"0.2.0",
+ "uptime_s":12.3,"active_generations":0,"queue_timeout":120.0}
+```
+
+With `--warmup`, one tiny engine step runs before the serving/ready line is
+printed and the port starts accepting requests.
+
+### `GET /metrics`
+
+Prometheus 0.0.4 text format (`text/plain; version=0.0.4; charset=utf-8`) with
+counters/gauges such as:
+
+```text
+neutrino_requests_total{method="POST",endpoint="chat_completions",status="200"} 1
+neutrino_errors_total{code="invalid_request_error"} 2
+neutrino_tokens_prompt_total 46
+neutrino_tokens_completion_total 2
+neutrino_tokens_total 48
+neutrino_cancelled_requests_total 0
+neutrino_requests_in_flight 0
+neutrino_uptime_seconds 12.3
+```
+
+## Queue, concurrency, cancellation, shutdown
+
+- A single generation slot (`Semaphore(1)`) protects the engine. Additional
+  requests wait up to `--queue-timeout`; if the wait expires the server returns
+  429 `queue_timeout` with `Retry-After: 1`.
+- Streaming writes are flushed per delta. A broken pipe/reset/timeout on write
+  sets the request's cancel flag; the generator checks cancellation before each
+  prefill/decode step and raises, `finally` closes the generator (releasing the
+  engine lock) and frees the queue slot.
+- `SIGINT`/`SIGTERM` trigger graceful shutdown: active generations are
+  cancelled, the serving loop stops, the engine lock is drained, and the
+  engine/weights are closed. The server never touches ports 8080/8090.
+- Engine errors return 500 for non-streaming requests (or an SSE error event
+  then `[DONE]` mid-stream); the model stays loaded and the next request works.
+
+## API key auth and CORS
+
+If `--api-key` / `NEUTRINO_API_KEY` / config `api_key` is non-empty, all
+`/v1/*` endpoints except `/health` and `/v1/health` (and `/metrics`) require
+`Authorization: Bearer KEY` (or `X-API-Key: KEY`). Missing/invalid keys return
+401 JSON. Preflight `OPTIONS` is unauthenticated. CORS sends
+`Access-Control-Allow-Origin` from `--cors-origin` (default `*`) on every
+response, including SSE and errors.
+
+## systemd user unit
+
+`scripts/neutrino.service` is a user unit template:
+
+```ini
+[Service]
+ExecStart=%h/.local/bin/neutrino serve --config %h/.config/neutrino/config.toml
+Restart=on-failure
+RestartSec=3
+KillSignal=SIGTERM
+TimeoutStopSec=30
+```
+
+Install with:
+
+```bash
+mkdir -p ~/.config/systemd/user ~/.config/neutrino
+cp scripts/neutrino.service ~/.config/systemd/user/neutrino.service
+# create ~/.config/neutrino/config.toml (set port; default 8000)
+systemctl --user daemon-reload
+systemctl --user enable --now neutrino.service
+systemctl --user status neutrino.service
+journalctl --user -u neutrino.service -f
+```
+
+## Implementation notes
+
+- `Generator.generate_stream(...)` yields live events:
+  `{"type":"delta","field":"reasoning_content"|"content","text":...}`,
+  `{"type":"tool_call","index":0,"tool_call":{...}}`,
+  optional `{"type":"raw_delta","text":...}` (for raw completions), and
+  `{"type":"done","result":GenResult,"stats":{...}}`. `Generator.generate(...)`
+  consumes it and returns `GenResult`, preserving the CLI/bench API.
+- Output parsing is incremental with marker-boundary hold-back, so special
+  markers split across tokens are not leaked; UTF-8 sequences split across
+  byte-level tokens are held until complete. Stop strings use a character
+  hold-back buffer on `content`.
+- `/v1/completions` streaming is supported; `/v1/responses` streaming is not
+  (explicit 501).

@@ -1,0 +1,58 @@
+#version 450
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+// Per-head Q/rel norm clips, Q-ready, rel-ready, and attention sink.
+layout(local_size_x = 128) in;
+layout(push_constant) uniform PC {
+  uint q_raw_off, rel_raw_off, qscale_off, rscale_off, sinkw_off, xnorm_off;
+  uint q_ready_off, rel_ready_off, sink_off, pos, flags;
+} pc;
+layout(std430, binding = 0) readonly buffer W { uint w[]; };
+layout(std430, binding = 1) buffer S { uint s[]; };
+layout(std430, binding = 2) readonly buffer KV { float16_t kv[]; };
+layout(std430, binding = 3) buffer ST { float st[]; };
+shared float red[128];
+const float QK_CLIP = 22.627416997969522;
+const float REL_CLIP = 8.0;
+float ldf(uint off) { return uintBitsToFloat(s[off >> 2]); }
+void stf(uint off, float v) { s[off >> 2] = floatBitsToUint(v); }
+float reduce128(uint tid, float v) {
+  red[tid] = v; barrier();
+  for (uint stp = 64u; stp > 0u; stp >>= 1) { if (tid < stp) red[tid] += red[tid + stp]; barrier(); }
+  return red[0];
+}
+void main() {
+  uint tid = gl_LocalInvocationID.x;
+  uint h = gl_WorkGroupID.x;
+  uint pos = pc.pos;
+  float log_sc = 1.0;
+  if ((pc.flags & 1u) != 0u && pos + 1u > 8192u)
+    log_sc = 1.0 + 0.1 * log(float(pos + 1u) / 8192.0);
+
+  // Q head: q_raw * q_norm_scale, L2 clip, log scaling.
+  uint qidx = h * 128u + tid;
+  float qv = ldf(pc.q_raw_off + qidx * 4u) * ldf(pc.qscale_off + qidx * 4u);
+  float qsum = reduce128(tid, qv * qv);
+  float qfac = min(1.0, QK_CLIP / (sqrt(qsum) + 1e-6)) * log_sc;
+  stf(pc.q_ready_off + qidx * 4u, qv * qfac);
+  barrier();
+
+  // Relative bias head: 16 dims scaled, L2 clip, log scaling.
+  float rv = 0.0;
+  if (tid < 16u) {
+    uint ridx = h * 16u + tid;
+    rv = ldf(pc.rel_raw_off + ridx * 4u) * ldf(pc.rscale_off + ridx * 4u);
+  }
+  float rsum = reduce128(tid, rv * rv);
+  float rfac = min(1.0, REL_CLIP / (sqrt(rsum) + 1e-6)) * log_sc;
+  if (tid < 16u) stf(pc.rel_ready_off + (h * 16u + tid) * 4u, rv * rfac);
+  barrier();
+
+  // Sink: dot(x_norm[0], sink_proj[h]) in fp32 (unrounded x_norm).
+  float acc = 0.0;
+  for (uint i = tid; i < 2304u; i += 128u) {
+    acc += ldf(pc.xnorm_off + i * 4u) * ldf(pc.sinkw_off + (h * 2304u + i) * 4u);
+  }
+  float ssum = reduce128(tid, acc);
+  if (tid == 0u) stf(pc.sink_off + h * 4u, ssum);
+}

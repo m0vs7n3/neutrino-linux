@@ -1,0 +1,33 @@
+# systemd user unit for the Neutrino-2 OpenAI-compatible API server.
+#
+# Install:
+#   mkdir -p ~/.config/systemd/user ~/.config/neutrino
+#   cp scripts/neutrino.service ~/.config/systemd/user/neutrino.service
+#   # create ~/.config/neutrino/config.toml (see docs/api.md; default port 8000,
+#   # deliberately not 8080/8090)
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now neutrino.service
+#
+# The default listen port is 8000 (or whatever `port` is set to in the config
+# file). Stop/restart with `systemctl --user stop neutrino.service`.
+
+[Unit]
+Description=Neutrino-2 OpenAI-compatible API server
+Documentation=file://%h/Projects/neutrino-linux/docs/api.md
+After=network.target
+
+[Service]
+Type=simple
+Environment=PYTHONUNBUFFERED=1
+# Override the config path here if you keep it elsewhere, e.g.:
+#   ExecStart=%h/.local/bin/neutrino serve --config %h/.config/neutrino/config.toml
+ExecStart=%h/.local/bin/neutrino serve --config %h/.config/neutrino/config.toml
+Restart=on-failure
+RestartSec=3
+KillSignal=SIGTERM
+TimeoutStopSec=30
+# The server itself enforces a single generation slot; keep the unit light.
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target

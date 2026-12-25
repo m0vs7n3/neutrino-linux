@@ -9,7 +9,7 @@ layout(std430, binding = 2) readonly buffer X { float x[]; };
 layout(std430, binding = 3) writeonly buffer Out { float outv[]; };
 layout(std430, binding = 4) readonly buffer Al { uint al[]; };
 shared float sx[2304];
-const float NF3[8] = float[8](-2.15234, -1.34375, -0.755859, -0.245117, 0.245117, 0.755859, 1.34375, 2.15234);
+const float NF3[8] = float[8](-2.15234375, -1.34375, -0.755859375, -0.2451171875, 0.2451171875, 0.755859375, 1.34375, 2.15234375);
 const float NF4D[16] = float[16](
   -2.73242, -2.06836, -1.61816, -1.25586, -0.942382, -0.656738, -0.387939, -0.128418,
    0.128418,  0.387939,  0.656738,  0.942382,  1.25586,  1.61816,  2.06836,  2.73242);

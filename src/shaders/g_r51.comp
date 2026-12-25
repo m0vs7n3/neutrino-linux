@@ -1,0 +1,39 @@
+#version 450
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+// R51 rotation for n = 9*256: x_rot[b] = fp16(FWHT256(Q9 * (signs*x_norm)) / 16)
+// Output is stored as fp32 values already rounded to fp16.
+layout(local_size_x = 256) in;
+layout(push_constant) uniform PC { uint x_off, sg_off, q_off, out_off; } pc;
+layout(std430, binding = 1) buffer S { uint s[]; };
+layout(std430, binding = 2) readonly buffer KV { float16_t kv[]; };
+layout(std430, binding = 3) buffer ST { float st[]; };
+shared float buf[256];
+float ldf(uint off) { return uintBitsToFloat(s[off >> 2]); }
+void stf(uint off, float v) { s[off >> 2] = floatBitsToUint(v); }
+void main() {
+  uint tid = gl_LocalInvocationID.x;
+  uint b = gl_WorkGroupID.x;
+  float y = 0.0;
+  for (uint k = 0; k < 9u; ++k) {
+    uint idx = k * 256u + tid;
+    float x = ldf(pc.x_off + idx * 4u);
+    float sg = ldf(pc.sg_off + idx * 4u);
+    float q = ldf(pc.q_off + (b * 9u + k) * 4u);
+    y += q * (sg * x);
+  }
+  buf[tid] = y;
+  barrier();
+  for (uint len = 1u; len < 256u; len <<= 1) {
+    float a = buf[tid];
+    float p = buf[tid ^ len];
+    float v = ((tid & len) == 0u) ? (a + p) : (p - a);
+    barrier();
+    buf[tid] = v;
+    barrier();
+  }
+  float r = buf[tid] * 0.0625;
+  // round to fp16, store as float bits
+  float rh = unpackHalf2x16(packHalf2x16(vec2(r, 0.0))).x;
+  stf(pc.out_off + (b * 256u + tid) * 4u, rh);
+}

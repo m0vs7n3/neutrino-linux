@@ -1,0 +1,41 @@
+#version 450
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+layout(local_size_x = 128) in;
+layout(push_constant) uniform PC { uint h_off, msg_off, dn_off, z_off, dim, rank; float eps; } pc;
+layout(std430, binding = 0) readonly buffer W { uint w[]; };
+layout(std430, binding = 1) buffer S { uint s[]; };
+layout(std430, binding = 2) readonly buffer KV { float16_t kv[]; };
+layout(std430, binding = 3) buffer ST { float st[]; };
+shared float red[128];
+shared float invh, invm;
+float ldf(uint off) { return uintBitsToFloat(s[off >> 2]); }
+float ldsh(uint off) { uint w0 = s[off >> 2]; return unpackHalf2x16((off & 2u) != 0u ? (w0 >> 16) : w0).x; }
+float r16(float x) { return unpackHalf2x16(packHalf2x16(vec2(x, 0.0))).x; }
+void main() {
+  uint tid = gl_LocalInvocationID.x;
+  float sh = 0.0, sm = 0.0;
+  for (uint i = tid; i < pc.dim; i += 128u) {
+    float h = ldf(pc.h_off + i * 4u);
+    float m = ldf(pc.msg_off + i * 4u);
+    sh += h * h; sm += m * m;
+  }
+  red[tid] = sh; barrier();
+  for (uint stp = 64u; stp > 0u; stp >>= 1) { if (tid < stp) red[tid] += red[tid + stp]; barrier(); }
+  if (tid == 0u) invh = 1.0 / sqrt(red[0] / float(pc.dim) + pc.eps);
+  barrier();
+  red[tid] = sm; barrier();
+  for (uint stp = 64u; stp > 0u; stp >>= 1) { if (tid < stp) red[tid] += red[tid + stp]; barrier(); }
+  if (tid == 0u) invm = 1.0 / sqrt(red[0] / float(pc.dim) + pc.eps);
+  barrier();
+  if (tid < pc.rank) {
+    uint row = tid;
+    float acc = 0.0;
+    uint base = pc.dn_off + row * (2u * pc.dim) * 2u;
+    for (uint i = 0; i < pc.dim; ++i) {
+      acc += ldsh(base + i * 2u) * r16(ldf(pc.h_off + i * 4u) * invh);
+      acc += ldsh(base + (pc.dim + i) * 2u) * r16(ldf(pc.msg_off + i * 4u) * invm);
+    }
+    s[(pc.z_off >> 2) + row] = floatBitsToUint(r16(acc));
+  }
+}

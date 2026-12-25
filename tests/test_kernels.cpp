@@ -158,12 +158,49 @@ static void test_hyb_codes() {
   std::printf("hyb codes r4: %s\n", fails ? "bad" : "ok");
 }
 
+static void test_kv_ring_and_logscale() {
+  // Reference local KV ring: capacity 1152 (sliding_window_size + 128), slot = pos % 1152.
+  CHECK(local_kv_slot(0) == 0, "ring pos0");
+  CHECK(local_kv_slot(1151) == 1151, "ring pos1151");
+  CHECK(local_kv_slot(1152) == 0, "ring pos1152 wrap");
+  CHECK(local_kv_slot(1153) == 1, "ring pos1153");
+  CHECK(local_kv_slot(2 * 1152 + 37) == 37, "ring second wrap");
+  // The attention window is still 1024: at pos 1151..1153 the oldest visible
+  // token is pos+1-1024 = 128..130, whose slot equals (pos - dist) % 1152.
+  for (uint32_t pos : {1151u, 1152u, 1153u, 5000u}) {
+    const uint32_t start = pos + 1u - 1024u;
+    CHECK(start > 0, "window start");
+    uint32_t seen = 0;
+    bool slots[1152] = {false};
+    for (uint32_t t = start; t <= pos; ++t) {
+      const uint32_t s = local_kv_slot(t);
+      // Every visible token maps to a distinct ring slot.
+      CHECK(!slots[s], "ring slot collision pos=%u t=%u slot=%u", pos, t, s);
+      slots[s] = true;
+      ++seen;
+    }
+    CHECK(seen == 1024, "window length pos=%u got=%u", pos, seen);
+  }
+  // Global log scaling: 1.0 through pos = 8191 (n = 8192), then alpha*ln(n/8192).
+  const float floor_n = 8192.0f, alpha = 0.1f;
+  CHECK(global_log_scale(0, floor_n, alpha) == 1.0f, "logscale pos0");
+  CHECK(global_log_scale(8190, floor_n, alpha) == 1.0f, "logscale pos8190");
+  CHECK(global_log_scale(8191, floor_n, alpha) == 1.0f, "logscale n=8192 boundary");
+  const float s8192 = global_log_scale(8192, floor_n, alpha);
+  const float s8193 = global_log_scale(8193, floor_n, alpha);
+  CHECK(std::fabs(s8192 - (1.0f + 0.1f * std::log(8193.0f / 8192.0f))) < 1e-7f, "logscale n=8193");
+  CHECK(std::fabs(s8193 - (1.0f + 0.1f * std::log(8194.0f / 8192.0f))) < 1e-7f, "logscale n=8194");
+  CHECK(s8192 > 1.0f && s8193 > s8192, "logscale monotonic");
+  std::printf("kv ring + log scale: ok\n");
+}
+
 int main() {
   test_fwht();
   test_rmsnorm();
   test_block_res();
   test_nf4();
   test_hyb_codes();
+  test_kv_ring_and_logscale();
   if (fails) {
     std::printf("%d TEST(S) FAILED\n", fails);
     return 1;

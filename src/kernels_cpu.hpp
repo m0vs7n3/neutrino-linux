@@ -45,6 +45,10 @@ class ThreadPool {
 // Small math primitives
 // ---------------------------------------------------------------------------
 void fwht_inplace(float* x, uint32_t n);
+// Local KV ring slot (reference uses capacity sliding_window_size + 128 = 1152).
+uint32_t local_kv_slot(uint32_t pos);
+// Global-layer log scaling applied to Q and relative-bias vectors.
+float global_log_scale(uint32_t pos, float floor_n, float alpha);
 void rmsnorm(const float* x, const float* w, uint32_t n, float eps, float* out);
 
 // R51 rotation: blocks = n / block (n=2304,block=256; n=1152,block=128).
