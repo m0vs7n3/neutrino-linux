@@ -2763,10 +2763,11 @@ def build_parser() -> argparse.ArgumentParser:
         prog="neutrino",
         description="Neutrino-2 native Linux frontend: OpenAI-compatible HTTP server and CLI.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog=("Config file: ~/.config/neutrino/config.toml (TOML keys: host, port, ctx, threads, "
-                "backend, effort, max_tokens, api_key, queue_timeout; CLI flags override config).\n"
-                "Environment: NEUTRINO_WEIGHTS, NEUTRINO_LIB, NEUTRINO_API_KEY, NEUTRINO_PORT, "
-                "NEUTRINO_CONFIG."),
+        epilog=("Config file: ~/.config/neutrino/config.toml (TOML keys include host, port, ctx, threads, "
+                "backend, kv_mode, effort, max_tokens, api_key, queue_timeout, max_request_threads; "
+                "CLI flags override env override config).\n"
+                "Environment: NEUTRINO_CONFIG, NEUTRINO_WEIGHTS, NEUTRINO_LIB, NEUTRINO_API_KEY, "
+                "NEUTRINO_PORT, NEUTRINO_HOST, NEUTRINO_KV_MODE."),
     )
     p.add_argument("--version", action="version", version=VERSION_STRING)
     p.add_argument("--config", default=None, metavar="PATH",

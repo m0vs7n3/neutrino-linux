@@ -33,26 +33,30 @@ def main():
         cases.append(("short_magic", b"FV51"))
         cases.append(("bad_magic", b"NOTMAGIC" + b"\0" * 64))
         cases.append(("bad_header_len", b"FV51MAC1" + struct.pack("<Q", 1 << 50)))
-        # Truncated copies of the real header + no payload.
-        with REAL.open("rb") as f:
-            head = f.read(16)
-            hlen = struct.unpack("<Q", head[8:16])[0]
-            hdr = f.read(hlen)
-        cases.append(("header_no_payload", head + hdr))
-        cases.append(("header_truncated", head + hdr[: hlen // 2]))
-        # Valid header but first tensor offset beyond EOF.
-        try:
-            import json
-            obj = json.loads(hdr.decode())
-            obj["entries"][0]["offset"] = 1 << 40
-            bad = json.dumps(obj, separators=(",", ":")).encode()
-            cases.append(("entry_oob", b"FV51MAC1" + struct.pack("<Q", len(bad)) + bad))
-            obj2 = json.loads(hdr.decode())
-            obj2["entries"] = {}
-            bad2 = json.dumps(obj2, separators=(",", ":")).encode()
-            cases.append(("missing_entries_list", b"FV51MAC1" + struct.pack("<Q", len(bad2)) + bad2))
-        except Exception as e:
-            print("json prep skipped:", e)
+        # Truncated copies of the real header + no payload (when weights exist;
+        # CI runs without the gitignored 4.8 GB checkpoint).
+        if REAL.exists():
+            with REAL.open("rb") as f:
+                head = f.read(16)
+                hlen = struct.unpack("<Q", head[8:16])[0]
+                hdr = f.read(hlen)
+            cases.append(("header_no_payload", head + hdr))
+            cases.append(("header_truncated", head + hdr[: hlen // 2]))
+            # Valid header but first tensor offset beyond EOF.
+            try:
+                import json
+                obj = json.loads(hdr.decode())
+                obj["entries"][0]["offset"] = 1 << 40
+                bad = json.dumps(obj, separators=(",", ":")).encode()
+                cases.append(("entry_oob", b"FV51MAC1" + struct.pack("<Q", len(bad)) + bad))
+                obj2 = json.loads(hdr.decode())
+                obj2["entries"] = {}
+                bad2 = json.dumps(obj2, separators=(",", ":")).encode()
+                cases.append(("missing_entries_list", b"FV51MAC1" + struct.pack("<Q", len(bad2)) + bad2))
+            except Exception as e:
+                print("json prep skipped:", e)
+        else:
+            print("[fuzz] real weights not present; skipping real-header cases")
         for i, (name, data) in enumerate(cases):
             p = td / f"case{i}.weights"
             p.write_bytes(data)
