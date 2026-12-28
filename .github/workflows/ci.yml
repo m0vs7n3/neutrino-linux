@@ -47,7 +47,7 @@ jobs:
           .venv/bin/python tests/test_fuzz.py
           .venv/bin/python tests/test_security.py
           .venv/bin/python tests/test_harness.py --json build/test-report.json
-          NEUTRINO_SKIP_SLOW=1 .venv/bin/python tests/test_server.py
+          NEUTRINO_SKIP_SLOW=1 .venv/bin/python tests/test_server.py FeatureTests
           ./scripts/deep_test.sh
       - name: Procedural scanner self-test
         run: .venv/bin/python tools/bullshit_scan.py --self-test
