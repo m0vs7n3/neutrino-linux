@@ -51,3 +51,57 @@ must be fixed, not allowlisted. Expired entries fail the scanner.
 - owner: neutrino-lead
 - expiry: 2027-06-30
 - rule: commented_code
+
+## tools/neutrino.py
+- reason: Single-file frontend intentionally owns tokenizer/parser, validation, HTTP/SSE server, config and CLI; splitting would complicate single-file installer packaging (see docs/architecture.md section 10).
+- owner: m0vs7n3
+- expiry: 2027-06-30
+- rule: over_loc_budget
+
+## src/vulkan_backend.cpp
+- reason: One translation unit owns Vulkan device/pipeline/graph/fallback state; splitting opaque GPU lifetimes would add risk without runtime benefit (see docs/architecture.md section 10).
+- owner: m0vs7n3
+- expiry: 2027-06-30
+- rule: over_loc_budget
+
+## tests/test_deep.py
+- reason: Explicit offline regression and security scenarios; compressing or merging would risk dropping distinct checks and alter the stable deep-suite entrypoint (see docs/architecture.md section 10).
+- owner: m0vs7n3
+- expiry: 2027-06-30
+- rule: over_loc_budget
+
+## tests/test_harness.py
+- reason: Explicit fake-engine API/CLI and HTTP checks plus stable JSON report schema; splitting/merging risks coverage loss and CI/report contract change (see docs/architecture.md section 10).
+- owner: m0vs7n3
+- expiry: 2027-06-30
+- rule: over_loc_budget
+
+## src/kernels_cpu.cpp
+- reason: Repeated 5-line row/tile/group scaffold across NF4/NF5/NF3 quant kernels; each body is distinct NEON/scalar specialization and templating hot loops would risk codegen/perf for less than 20 lines (see docs/architecture.md section 10).
+- owner: m0vs7n3
+- expiry: 2027-06-30
+- rule: repeated_block
+
+## src/shaders/g_attn_chunk.comp
+- reason: Shared GLSL helpers live in common.glsl/load16.glsl; remaining repeated block is the per-shader include/layout/push-constant preamble shared by graph shaders (see docs/architecture.md section 10).
+- owner: m0vs7n3
+- expiry: 2027-06-30
+- rule: repeated_block
+
+## src/shaders/g_matvec_nf3.comp
+- reason: Shared includes/helpers already deduplicated; remaining repeated blocks are deliberate NF3/NF4/NF5 matvec variant structure and preamble (see docs/architecture.md section 10).
+- owner: m0vs7n3
+- expiry: 2027-06-30
+- rule: repeated_block
+
+## src/shaders/matvec_nf3.comp
+- reason: Standalone NF3/NF4/NF5 matvec variants repeat the include/header and binding scaffold intentionally for separate SPIR-V specialization (see docs/architecture.md section 10).
+- owner: m0vs7n3
+- expiry: 2027-06-30
+- rule: repeated_block
+
+## tests/test_kernels.cpp
+- reason: Independent per-format NF4/NF5/NF3 reference loops and randomized fixtures repeat the same scaffold intentionally so each numerical reference remains standalone (see docs/architecture.md section 10).
+- owner: m0vs7n3
+- expiry: 2027-06-30
+- rule: repeated_block
