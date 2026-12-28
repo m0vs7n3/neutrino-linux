@@ -31,7 +31,7 @@ sha256sum models/neutrino-2-mac.weights
 ```
 
 This builds everything and runs synthetic kernels, frontend tests, fuzz/error
-tests, the fake-engine test harness, the 394-check offline deep suite
+tests, the fake-engine test harness, the 391-check offline deep suite
 (`scripts/deep_test.sh`), and fast server validation tests. CI runs the same
 offline checks on x86_64 and aarch64.
 

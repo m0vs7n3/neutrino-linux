@@ -19,10 +19,7 @@ layout(std430, binding = 4) readonly buffer Al { uint al[]; };
 layout(std430, binding = 5) readonly buffer HLut { uint hlut[]; };
 shared uvec2 scb[4096];
 
-uint load16(uint byte_off) {
-  uint w = pay[byte_off >> 2];
-  return (w >> ((byte_off & 3u) * 8u)) & 0xffffu;
-}
+#include "load16.glsl"
 
 void main() {
   uint tid = gl_LocalInvocationID.x;

@@ -53,6 +53,9 @@ set(SHADER_SRCS
   ${CMAKE_SOURCE_DIR}/src/shaders/g_router_top8.comp
   ${CMAKE_SOURCE_DIR}/src/shaders/g_swiglu_r51_dn.comp
 )
+set(SHADER_COMMON
+  ${CMAKE_SOURCE_DIR}/src/shaders/common.glsl
+  ${CMAKE_SOURCE_DIR}/src/shaders/load16.glsl)
 set(SHADER_INCS)
 foreach(sh ${SHADER_SRCS})
   get_filename_component(nm ${sh} NAME_WE)
@@ -60,7 +63,7 @@ foreach(sh ${SHADER_SRCS})
   add_custom_command(
     OUTPUT ${inc}
     COMMAND glslc --target-env=vulkan1.3 -O -mfmt=c ${sh} -o ${inc}
-    DEPENDS ${sh}
+    DEPENDS ${sh} ${SHADER_COMMON}
     COMMENT "glslc ${nm}.comp -> ${nm}.inc")
   list(APPEND SHADER_INCS ${inc})
 endforeach()
@@ -69,7 +72,7 @@ foreach(R 4 5 6 7 8)
   add_custom_command(
     OUTPUT ${inc}
     COMMAND glslc --target-env=vulkan1.3 -O -DHYB_R=${R} -mfmt=c ${CMAKE_SOURCE_DIR}/src/shaders/matvec_hyb32.comp -o ${inc}
-    DEPENDS ${CMAKE_SOURCE_DIR}/src/shaders/matvec_hyb32.comp
+    DEPENDS ${CMAKE_SOURCE_DIR}/src/shaders/matvec_hyb32.comp ${SHADER_COMMON}
     COMMENT "glslc matvec_hyb32.comp R=${R} -> matvec_hyb32_r${R}.inc")
   list(APPEND SHADER_INCS ${inc})
 endforeach()

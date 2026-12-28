@@ -27,9 +27,7 @@ shared float probs[6];
 shared float logits[6];
 shared float sc_raw[128];
 shared float sc_bias[128];
-float ldf(uint off) { return uintBitsToFloat(s[off >> 2]); }
-float ldsh(uint off) { uint w0 = s[off >> 2]; return unpackHalf2x16((off & 2u) != 0u ? (w0 >> 16) : w0).x; }
-float r16(float x) { return unpackHalf2x16(packHalf2x16(vec2(x, 0.0))).x; }
+#include "common.glsl"
 float reduce256(uint tid, float v) {
   red[tid] = v; barrier();
   for (uint stp = 128u; stp > 0u; stp >>= 1) { if (tid < stp) red[tid] += red[tid + stp]; barrier(); }
@@ -37,6 +35,35 @@ float reduce256(uint tid, float v) {
   barrier();
   return r;
 }
+#define ROUTER_EVAL() \
+  float acc = 0.0; \
+  uint rowb = pc.router_w_off + e * 2304u * 2u; \
+  for (uint it = 0; it < 9u; ++it) { \
+  uint ih = it * 256u + lane * 8u; \
+  uint b = rowb + ih * 2u; \
+  uint w0 = s[b >> 2], w1 = s[(b >> 2) + 1u], w2 = s[(b >> 2) + 2u], w3 = s[(b >> 2) + 3u]; \
+  acc += dot(unpackHalf2x16(w0), vec2(hbuf[ih], hbuf[ih + 1u])); \
+  acc += dot(unpackHalf2x16(w1), vec2(hbuf[ih + 2u], hbuf[ih + 3u])); \
+  acc += dot(unpackHalf2x16(w2), vec2(hbuf[ih + 4u], hbuf[ih + 5u])); \
+  acc += dot(unpackHalf2x16(w3), vec2(hbuf[ih + 6u], hbuf[ih + 7u])); \
+  } \
+  float total = subgroupAdd(acc); \
+  if (lane == 0u) { \
+  float sc = r16(total); \
+  float sig = 1.0 / (1.0 + exp(-sc)); \
+  float bias = ldf(pc.router_bias_off + e * 4u); \
+  sc_raw[e] = sig; \
+  sc_bias[e] = sig + bias; \
+  s[(pc.router_scores_off >> 2) + e * 2u] = floatBitsToUint(sig); \
+  s[(pc.router_scores_off >> 2) + e * 2u + 1u] = floatBitsToUint(sig + bias); \
+  }
+#define ROUTER_RANK() \
+  float myb = sc_bias[tid]; \
+  uint rank = 0u; \
+  for (uint j = 0; j < 128u; ++j) { \
+  float ob = sc_bias[j]; \
+  if (ob > myb || (ob == myb && j < tid)) rank += 1u; \
+  }
 void main() {
   uint tid = gl_LocalInvocationID.x;
   uint c = gl_WorkGroupID.x;
@@ -181,27 +208,7 @@ void main() {
     for (uint rnd = 0; rnd < 2u; ++rnd) {
       uint e = y + 9u * (rnd * 8u + sg);
       if (e < 128u) {
-        float acc = 0.0;
-        uint rowb = pc.router_w_off + e * 2304u * 2u;
-        for (uint it = 0; it < 9u; ++it) {
-          uint ih = it * 256u + lane * 8u;
-          uint b = rowb + ih * 2u;
-          uint w0 = s[b >> 2], w1 = s[(b >> 2) + 1u], w2 = s[(b >> 2) + 2u], w3 = s[(b >> 2) + 3u];
-          acc += dot(unpackHalf2x16(w0), vec2(hbuf[ih], hbuf[ih + 1u]));
-          acc += dot(unpackHalf2x16(w1), vec2(hbuf[ih + 2u], hbuf[ih + 3u]));
-          acc += dot(unpackHalf2x16(w2), vec2(hbuf[ih + 4u], hbuf[ih + 5u]));
-          acc += dot(unpackHalf2x16(w3), vec2(hbuf[ih + 6u], hbuf[ih + 7u]));
-        }
-        float total = subgroupAdd(acc);
-        if (lane == 0u) {
-          float sc = r16(total);
-          float sig = 1.0 / (1.0 + exp(-sc));
-          float bias = ldf(pc.router_bias_off + e * 4u);
-          sc_raw[e] = sig;
-          sc_bias[e] = sig + bias;
-          s[(pc.router_scores_off >> 2) + e * 2u] = floatBitsToUint(sig);
-          s[(pc.router_scores_off >> 2) + e * 2u + 1u] = floatBitsToUint(sig + bias);
-        }
+ROUTER_EVAL()
       }
     }
     return;
@@ -213,46 +220,16 @@ void main() {
     uint lane = tid & 31u;
     for (uint round = 0; round < 16u; ++round) {
       uint e = round * 8u + sg;
-      float acc = 0.0;
-      uint rowb = pc.router_w_off + e * 2304u * 2u;
-      for (uint it = 0; it < 9u; ++it) {
-        uint ih = it * 256u + lane * 8u;
-        uint b = rowb + ih * 2u;
-        uint w0 = s[b >> 2], w1 = s[(b >> 2) + 1u], w2 = s[(b >> 2) + 2u], w3 = s[(b >> 2) + 3u];
-        acc += dot(unpackHalf2x16(w0), vec2(hbuf[ih], hbuf[ih + 1u]));
-        acc += dot(unpackHalf2x16(w1), vec2(hbuf[ih + 2u], hbuf[ih + 3u]));
-        acc += dot(unpackHalf2x16(w2), vec2(hbuf[ih + 4u], hbuf[ih + 5u]));
-        acc += dot(unpackHalf2x16(w3), vec2(hbuf[ih + 6u], hbuf[ih + 7u]));
-      }
-      float total = subgroupAdd(acc);
-      if (lane == 0u) {
-        float sc = r16(total);
-        float sig = 1.0 / (1.0 + exp(-sc));
-        float bias = ldf(pc.router_bias_off + e * 4u);
-        sc_raw[e] = sig;
-        sc_bias[e] = sig + bias;
-        s[(pc.router_scores_off >> 2) + e * 2u] = floatBitsToUint(sig);
-        s[(pc.router_scores_off >> 2) + e * 2u + 1u] = floatBitsToUint(sig + bias);
-      }
+ROUTER_EVAL()
     }
     barrier();
     if (tid < 128u) {
-      float myb = sc_bias[tid];
-      uint rank = 0u;
-      for (uint j = 0; j < 128u; ++j) {
-        float ob = sc_bias[j];
-        if (ob > myb || (ob == myb && j < tid)) rank += 1u;
-      }
+ROUTER_RANK()
       if (rank < 8u) buf[rank] = sc_raw[tid];
     }
     barrier();
     if (tid < 128u) {
-      float myb = sc_bias[tid];
-      uint rank = 0u;
-      for (uint j = 0; j < 128u; ++j) {
-        float ob = sc_bias[j];
-        if (ob > myb || (ob == myb && j < tid)) rank += 1u;
-      }
+ROUTER_RANK()
       if (rank < 8u) {
         float wsum = 0.0;
         for (uint k = 0; k < 8u; ++k) wsum += buf[k];

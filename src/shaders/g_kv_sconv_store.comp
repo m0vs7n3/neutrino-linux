@@ -17,7 +17,7 @@ shared float dv[4];
 const float INV_SQRT5 = 0.44721359549995793;
 const float INV_SQRT3 = 0.3333333333333333;
 const float QK_CLIP = 22.627416997969522;
-float ldf(uint off) { return uintBitsToFloat(s[off >> 2]); }
+#include "common.glsl"
 float reduce128(uint tid, float v) {
   red[tid] = v; barrier();
   for (uint stp = 64u; stp > 0u; stp >>= 1) { if (tid < stp) red[tid] += red[tid + stp]; barrier(); }

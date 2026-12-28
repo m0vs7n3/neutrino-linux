@@ -7,7 +7,7 @@ layout(std430, binding = 0) readonly buffer W { uint w[]; };
 layout(std430, binding = 1) buffer S { uint s[]; };
 layout(std430, binding = 2) readonly buffer KV { float16_t kv[]; };
 layout(std430, binding = 3) buffer ST { float st[]; };
-float ldf(uint off) { return uintBitsToFloat(s[off >> 2]); }
+#include "common.glsl"
 void main() {
   uint d = gl_LocalInvocationID.x;
   float arr[3][8];

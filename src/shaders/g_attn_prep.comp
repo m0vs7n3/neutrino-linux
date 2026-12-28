@@ -27,9 +27,7 @@ const float INV_SQRT5 = 0.44721359549995793;
 const float INV_SQRT3 = 0.3333333333333333;
 const float QK_CLIP = 22.627416997969522;
 const float REL_CLIP = 8.0;
-float ldf(uint off) { return uintBitsToFloat(s[off >> 2]); }
-float ldsh(uint off) { uint w0 = s[off >> 2]; return unpackHalf2x16((off & 2u) != 0u ? (w0 >> 16) : w0).x; }
-float ldfw(uint off) { return uintBitsToFloat(w[off >> 2]); }
+#include "common.glsl"
 float reduce128(uint tid, float v) {
   red[tid] = v; barrier();
   for (uint stp = 64u; stp > 0u; stp >>= 1) { if (tid < stp) red[tid] += red[tid + stp]; barrier(); }
@@ -37,6 +35,15 @@ float reduce128(uint tid, float v) {
   barrier();
   return r;
 }
+#define FWHT128(BUF) \
+  for (uint len = 1u; len < 128u; len <<= 1) { \
+    float a = BUF[tid]; \
+    float p = BUF[tid ^ len]; \
+    float nv = ((tid & len) == 0u) ? (a + p) : (p - a); \
+    barrier(); \
+    BUF[tid] = nv; \
+    barrier(); \
+  }
 void main() {
   uint tid = gl_LocalInvocationID.x;
   uint wg = gl_WorkGroupID.x;
@@ -60,14 +67,7 @@ void main() {
     if ((pc.flags & 3u) == 3u) {
       qbuf[tid] = qfinal;
       barrier();
-      for (uint len = 1u; len < 128u; len <<= 1) {
-        float a = qbuf[tid];
-        float p = qbuf[tid ^ len];
-        float nv = ((tid & len) == 0u) ? (a + p) : (p - a);
-        barrier();
-        qbuf[tid] = nv;
-        barrier();
-      }
+FWHT128(qbuf)
       qfinal = qbuf[tid] * 0.08838834764831845;
       barrier();
     }
@@ -133,13 +133,8 @@ void main() {
       barrier();
       if (tid == 0u) { red[0] = rk; red[1] = rv2; }
       barrier();
-      if (tid == 0u) {
-        // Store in the high half of red? use dedicated shared through static arrays not available; use st scratch in S? Use dk/dv shared below.
-      }
       if (tid == 0u) { rr[t] = rk; }
       barrier();
-      // stash V dp in the sequential accumulation below via second pass is messy; use extra shared arrays.
-      // (Replaced by dk/dv declared below.)
       if (tid == 0u) { rr[4u + t] = rv2; }
       barrier();
     }
@@ -179,14 +174,7 @@ void main() {
   // K: Hadamard, 4-bit LM4.
   fbuf[tid] = kq;
   barrier();
-  for (uint len = 1u; len < 128u; len <<= 1) {
-    float a = fbuf[tid];
-    float p = fbuf[tid ^ len];
-    float nv = ((tid & len) == 0u) ? (a + p) : (p - a);
-    barrier();
-    fbuf[tid] = nv;
-    barrier();
-  }
+FWHT128(fbuf)
   float kt = fbuf[tid] * 0.08838834764831845;
   float kn = kt / ksc;
   uint kcode = 0u;
@@ -207,14 +195,7 @@ void main() {
   // V: Hadamard, 2-bit LM2.
   fbuf[tid] = vq;
   barrier();
-  for (uint len = 1u; len < 128u; len <<= 1) {
-    float a = fbuf[tid];
-    float p = fbuf[tid ^ len];
-    float nv = ((tid & len) == 0u) ? (a + p) : (p - a);
-    barrier();
-    fbuf[tid] = nv;
-    barrier();
-  }
+FWHT128(fbuf)
   float vt = fbuf[tid] * 0.08838834764831845;
   float vn = vt / vsc;
   uint vcode = (vn < -0.978320) ? 0u : ((vn < 0.0) ? 1u : ((vn < 0.978320) ? 2u : 3u));

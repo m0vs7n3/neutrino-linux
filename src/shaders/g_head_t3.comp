@@ -12,27 +12,10 @@ layout(std430, binding = 3) buffer ST { float st[]; };
 shared vec4 sx4[144];
 const uint CB32_U32 = 16u;
 const uint CB128_U32 = 8224u;
-uint load16(uint byte_off) {
-  uint w = pay[byte_off >> 2];
-  return (w >> ((byte_off & 3u) * 8u)) & 0xffffu;
-}
-float ldf(uint off) { return uintBitsToFloat(s[off >> 2]); }
-float ldsh(uint off) {
-  uint w = s[off >> 2];
-  return unpackHalf2x16((off & 2u) != 0u ? (w >> 16) : w).x;
-}
-float ldh_w(uint off) {
-  uint w = pay[off >> 2];
-  return unpackHalf2x16((off & 2u) != 0u ? (w >> 16) : w).x;
-}
+#include "common.glsl"
 uvec2 lut128_load(uint I, uint P) {
   uvec2 v = uvec2(s[CB128_U32 + I * 2u], s[CB128_U32 + I * 2u + 1u]);
   return v ^ uvec2(0u, ((P << 3) | (P << 18)) & 0x80008000u);
-}
-uvec2 lut_load(uint I, uint P) {
-  uvec2 v = uvec2(s[CB32_U32 + I * 2u], s[CB32_U32 + I * 2u + 1u]);
-  return v ^ uvec2(((P & 0x400u) << 5) | ((P & 0x800u) << 20),
-                   ((P & 0x1000u) << 3) | ((P & 0x2000u) << 18));
 }
 
 void main() {

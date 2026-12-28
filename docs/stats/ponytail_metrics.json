@@ -1,0 +1,86 @@
+{
+  "schema": 1,
+  "repo": "neutrino-linux",
+  "provenance": {
+    "method": "git-tracked hand-written source lines: .blood .c .h .cpp .hpp .m .mm .metal .cu .cuh .comp .inc .glsl .py .sh plus Makefile/CMakeLists.txt; excludes generated/vendored/assets/results/models/docs reference trees",
+    "w0_commit": "f43e41b",
+    "final_source_commit": "e78b3c4",
+    "measured_on": "2026-12-28",
+    "w0_loc": 17710,
+    "target_reduction_pct": 15,
+    "glsl_template_loc": 8,
+    "loc_scope": "product and tooling source at final_source_commit, excluding the mandated audit scanner tools/bullshit_scan.py",
+    "scanner_loc_excluded": 601
+  },
+  "loc": {
+    "w0": 17710,
+    "final": 17089,
+    "saved": 621,
+    "saved_pct": 3.51,
+    "target_15pct_loc": 15054,
+    "gap_above_target_loc": 2035,
+    "files_w0": 68,
+    "files_final": 71,
+    "final_including_scanner_loc": 17690,
+    "files_final_including_scanner": 72,
+    "saved_including_scanner_loc": 20,
+    "saved_including_scanner_pct": 0.11,
+    "gap_above_target_loc_including_scanner": 2636
+  },
+  "docs": {
+    "readme_lines_w0": 768,
+    "readme_lines_final": 215,
+    "markdown_lines_w0": 3534,
+    "markdown_lines_final": 2678,
+    "doc_dup_lines_w0": 8,
+    "doc_dup_paras_w0": 0,
+    "doc_dup_lines_final": 7,
+    "doc_dup_paras_final": 0,
+    "comment_loc_pct_w0": 3.4,
+    "comment_loc_pct_final": 3.5
+  },
+  "duplication": {
+    "dup_function_groups_w0": 6,
+    "dup_function_raw_lines_w0": 27,
+    "dup_function_groups_final": 3,
+    "dup_function_raw_lines_final": 9,
+    "repeated_windows_w0": 104,
+    "upper_dup_lines_w0": 1650,
+    "repeated_windows_final": 46,
+    "upper_dup_lines_final": 550,
+    "dead_private_symbols_w0": 0,
+    "dead_private_symbols_final": 0,
+    "remaining_safe_cuts_max_loc": 110
+  },
+  "largest_files_loc": [
+    {
+      "path": "tools/neutrino.py",
+      "w0": 3283,
+      "final": 3134
+    },
+    {
+      "path": "src/vulkan_backend.cpp",
+      "w0": 2074,
+      "final": 2046
+    },
+    {
+      "path": "tests/test_harness.py",
+      "w0": 1851,
+      "final": 1737
+    },
+    {
+      "path": "tests/test_deep.py",
+      "w0": 1927,
+      "final": 1587
+    },
+    {
+      "path": "src/kernels_cpu.cpp",
+      "w0": 913,
+      "final": 909
+    }
+  ],
+  "test_counts": {
+    "offline_deep_checks": 391,
+    "test_files": 14
+  }
+}

@@ -673,37 +673,33 @@ void matvec_hyb_rows(const uint8_t* pay, const fp16_t* al, const float* lut,
   }
 }
 
-void matvec_nf4_g128(const uint8_t* pay, const fp16_t* sc, const float* x,
-                     uint32_t out_dim, uint32_t in_dim, float* out, ThreadPool* pool) {
+using NfRowsFn = void (*)(const uint8_t*, const fp16_t*, const float*,
+                          uint32_t, uint32_t, uint32_t, float*);
+static void matvec_nf_rows(NfRowsFn rows, const uint8_t* pay, const fp16_t* sc,
+                           const float* x, uint32_t out_dim, uint32_t in_dim,
+                           float* out, ThreadPool* pool) {
   if (pool && out_dim >= 128) {
     pool->parallel_for(out_dim, [&](uint32_t b, uint32_t e) {
-      matvec_nf4_g128_rows(pay, sc, x, b, e, in_dim, out);
+      rows(pay, sc, x, b, e, in_dim, out);
     });
   } else {
-    matvec_nf4_g128_rows(pay, sc, x, 0, out_dim, in_dim, out);
+    rows(pay, sc, x, 0, out_dim, in_dim, out);
   }
+}
+
+void matvec_nf4_g128(const uint8_t* pay, const fp16_t* sc, const float* x,
+                     uint32_t out_dim, uint32_t in_dim, float* out, ThreadPool* pool) {
+  matvec_nf_rows(matvec_nf4_g128_rows, pay, sc, x, out_dim, in_dim, out, pool);
 }
 
 void matvec_nf5_g64(const uint8_t* pay, const fp16_t* sc, const float* x,
                     uint32_t out_dim, uint32_t in_dim, float* out, ThreadPool* pool) {
-  if (pool && out_dim >= 128) {
-    pool->parallel_for(out_dim, [&](uint32_t b, uint32_t e) {
-      matvec_nf5_g64_rows(pay, sc, x, b, e, in_dim, out);
-    });
-  } else {
-    matvec_nf5_g64_rows(pay, sc, x, 0, out_dim, in_dim, out);
-  }
+  matvec_nf_rows(matvec_nf5_g64_rows, pay, sc, x, out_dim, in_dim, out, pool);
 }
 
 void matvec_nf3_g128(const uint8_t* pay, const fp16_t* sc, const float* x,
                      uint32_t out_dim, uint32_t in_dim, float* out, ThreadPool* pool) {
-  if (pool && out_dim >= 128) {
-    pool->parallel_for(out_dim, [&](uint32_t b, uint32_t e) {
-      matvec_nf3_g128_rows(pay, sc, x, b, e, in_dim, out);
-    });
-  } else {
-    matvec_nf3_g128_rows(pay, sc, x, 0, out_dim, in_dim, out);
-  }
+  matvec_nf_rows(matvec_nf3_g128_rows, pay, sc, x, out_dim, in_dim, out, pool);
 }
 
 void matvec_hyb(const uint8_t* pay, const fp16_t* al, const float* lut,
@@ -721,26 +717,26 @@ void matvec_hyb(const uint8_t* pay, const fp16_t* al, const float* lut,
 // ---------------------------------------------------------------------------
 // EoRA helpers
 // ---------------------------------------------------------------------------
-void eora_b_matvec(const fp16_t* B, const float* x_f32, uint32_t rank,
-                   uint32_t in_dim, float* u_out) {
-  for (uint32_t r = 0; r < rank; ++r) {
-    const fp16_t* row = B + static_cast<size_t>(r) * in_dim;
-    float acc = 0.0f;
-    for (uint32_t i = 0; i < in_dim; ++i) acc += load_f16(row + i) * x_f32[i];
-    u_out[r] = acc;
-  }
-}
-
-void eora_b_matvec_f16(const fp16_t* B, const fp16_t* x_f16, uint32_t rank,
-                       uint32_t in_dim, float* u_out) {
+static void eora_b_rows(const fp16_t* B, const fp16_t* x_f16, const float* x_f32,
+                        uint32_t rank, uint32_t in_dim, float* u_out) {
   for (uint32_t r = 0; r < rank; ++r) {
     const fp16_t* row = B + static_cast<size_t>(r) * in_dim;
     float acc = 0.0f;
     for (uint32_t i = 0; i < in_dim; ++i) {
-      acc += load_f16(row + i) * load_f16(x_f16 + i);
+      acc += load_f16(row + i) * (x_f16 ? load_f16(x_f16 + i) : x_f32[i]);
     }
     u_out[r] = acc;
   }
+}
+
+void eora_b_matvec(const fp16_t* B, const float* x_f32, uint32_t rank,
+                   uint32_t in_dim, float* u_out) {
+  eora_b_rows(B, nullptr, x_f32, rank, in_dim, u_out);
+}
+
+void eora_b_matvec_f16(const fp16_t* B, const fp16_t* x_f16, uint32_t rank,
+                       uint32_t in_dim, float* u_out) {
+  eora_b_rows(B, x_f16, nullptr, rank, in_dim, u_out);
 }
 
 void eora_a_accum(const fp16_t* A, const float* u, uint32_t out_dim,

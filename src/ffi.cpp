@@ -69,6 +69,20 @@ static N2Engine* create_impl(const char* weights_path, uint32_t max_seq, uint32_
   }
 }
 
+template <typename Fn>
+static int state_call(N2Engine* h, const char* op, Fn&& fn) {
+  if (!h) return -1;
+  try {
+    return fn();
+  } catch (const std::exception& e) {
+    h->last_error = std::string(op) + " failed: " + e.what();
+    return -1;
+  } catch (...) {
+    h->last_error = std::string(op) + " failed: unknown native exception";
+    return -1;
+  }
+}
+
 extern "C" {
 
 N2Engine* n2_create(const char* weights_path, uint32_t max_seq, uint32_t n_threads,
@@ -103,39 +117,19 @@ uint32_t n2_max_seq(N2Engine* h) {
 }
 
 int n2_save_state(N2Engine* h) {
-  if (!h) return -1;
-  try {
+  return state_call(h, "save_state", [&] {
     std::string err;
-    if (!h->engine.save_state(err)) {
-      h->last_error = err;
-      return -1;
-    }
+    if (!h->engine.save_state(err)) { h->last_error = err; return -1; }
     return 0;
-  } catch (const std::exception& e) {
-    h->last_error = std::string("save_state failed: ") + e.what();
-    return -1;
-  } catch (...) {
-    h->last_error = "save_state failed: unknown native exception";
-    return -1;
-  }
+  });
 }
 
 int n2_restore_state(N2Engine* h) {
-  if (!h) return -1;
-  try {
+  return state_call(h, "restore_state", [&] {
     std::string err;
-    if (!h->engine.restore_state(err)) {
-      h->last_error = err;
-      return -1;
-    }
+    if (!h->engine.restore_state(err)) { h->last_error = err; return -1; }
     return 0;
-  } catch (const std::exception& e) {
-    h->last_error = std::string("restore_state failed: ") + e.what();
-    return -1;
-  } catch (...) {
-    h->last_error = "restore_state failed: unknown native exception";
-    return -1;
-  }
+  });
 }
 
 int n2_has_saved_state(N2Engine* h) {
@@ -155,21 +149,11 @@ int n2_backend(N2Engine* h) { return h ? h->backend : -1; }
 const char* n2_backend_info(N2Engine* h) { return h ? h->backend_info.c_str() : "null"; }
 
 int n2_step(N2Engine* h, uint32_t token, float* logits) {
-  if (!h) return -1;
-  try {
+  return state_call(h, "step", [&] {
     std::string err;
-    if (!h->engine.step(token, logits, err)) {
-      h->last_error = err;
-      return -1;
-    }
+    if (!h->engine.step(token, logits, err)) { h->last_error = err; return -1; }
     return 0;
-  } catch (const std::exception& e) {
-    h->last_error = std::string("step failed: ") + e.what();
-    return -1;
-  } catch (...) {
-    h->last_error = "step failed: unknown native exception";
-    return -1;
-  }
+  });
 }
 
 const char* n2_last_error(N2Engine* h) {

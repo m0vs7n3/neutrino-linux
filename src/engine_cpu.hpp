@@ -100,7 +100,7 @@ class EngineCPU {
   std::vector<float> o_raw_;
   std::vector<float> o_sconv_;
   std::vector<float> h_mlp_, mg_tmp_;
-  std::vector<float> mlp_xnorm_, mlp_xrot_, mlp_xrot_h32_;
+  std::vector<float> mlp_xnorm_, mlp_xrot_;
   std::vector<fp16_t> mlp_xrot_h_;
   std::vector<float> router_scores_, router_biased_;
   std::vector<float> gu_, act_, dn_rot_, dn_, moe_out_, mlp_sconv_;

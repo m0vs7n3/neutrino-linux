@@ -42,6 +42,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 TOOLS = ROOT / "tools"
+TESTS = ROOT / "tests"
 SCRIPTS = ROOT / "scripts"
 REPORT_DEFAULT = ROOT / "build" / "test-report.json"
 
@@ -65,9 +66,15 @@ _reexec_with_venv_if_needed()
 
 if str(TOOLS) not in sys.path:
     sys.path.insert(0, str(TOOLS))
+if str(TESTS) not in sys.path:
+    sys.path.insert(0, str(TESTS))
 
 import numpy as np  # noqa: E402
 import neutrino as nv  # noqa: E402
+from test_support import (  # noqa: E402
+    CONTENT_TEXT, END_MESSAGE, EOS, THINKING, TOOL_JSON, FakeEngine, http_request,
+    is_error_envelope, json_request, sse_payloads, text_seq, tok_ids, fake_server,
+)
 
 PY = sys.executable
 WEIGHTS = ROOT / "models" / "neutrino-2-mac.weights"
@@ -851,127 +858,6 @@ def _raises_config(fn) -> bool:
 # ---------------------------------------------------------------------------
 # Fake engine + HTTP helpers
 # ---------------------------------------------------------------------------
-class FakeEngine:
-    backend = "cpu"
-    backend_info = "fake-harness"
-
-    def __init__(self, max_seq: int = 128):
-        self.max_seq = max_seq
-        self.seq: list[int] = []
-        self.i = 0
-        self.hook = None
-        self.reset_count = 0
-        self.step_count = 0
-
-    def set_seq(self, ids) -> None:
-        self.seq = list(ids)
-        self.i = 0
-
-    def reset(self) -> None:
-        self.i = 0
-        self.reset_count += 1
-
-    def step(self, token: int, want_logits: bool = True):
-        self.step_count += 1
-        if self.hook is not None:
-            self.hook(self, token)
-        if not want_logits:
-            return None
-        arr = np.zeros(nv.VOCAB_SIZE, dtype=np.float32)
-        nxt = self.seq[self.i] if self.i < len(self.seq) else 200006
-        self.i += 1
-        arr[nxt] = 100.0
-        return arr
-
-
-def http_request(port: int, method: str, path: str, obj=None, raw: bytes | None = None,
-                 headers: dict | None = None, timeout: float = 10.0,
-                 encode_chunked: bool = False):
-    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
-    hdrs = dict(headers or {})
-    body = raw
-    if obj is not None:
-        body = json.dumps(obj).encode("utf-8")
-        hdrs.setdefault("Content-Type", "application/json")
-    elif raw is not None and raw:
-        hdrs.setdefault("Content-Type", "application/json")
-    conn.request(method, path, body=body, headers=hdrs, encode_chunked=encode_chunked)
-    resp = conn.getresponse()
-    data = resp.read()
-    status = resp.status
-    resp_headers = {k.lower(): v for k, v in resp.getheaders()}
-    conn.close()
-    return status, resp_headers, data
-
-
-def json_request(port: int, method: str, path: str, obj=None, raw: bytes | None = None,
-                 headers: dict | None = None, timeout: float = 10.0):
-    status, rh, data = http_request(port, method, path, obj=obj, raw=raw,
-                                    headers=headers, timeout=timeout)
-    try:
-        parsed = json.loads(data.decode("utf-8"))
-    except Exception:  # noqa: BLE001
-        parsed = None
-    return status, rh, parsed, data
-
-
-def is_error_envelope(status: int, body, expected_status: int, code: str | None = None) -> bool:
-    if status != expected_status or not isinstance(body, dict):
-        return False
-    err = body.get("error")
-    if not isinstance(err, dict):
-        return False
-    if not all(k in err for k in ("message", "type", "param", "code")):
-        return False
-    if not isinstance(err.get("message"), str):
-        return False
-    if code is not None and err.get("code") != code:
-        return False
-    return True
-
-
-EOS = 200006
-CONTENT_TEXT = 200004
-END_MESSAGE = 200010
-THINKING = 200008
-TOOL_JSON = 200049
-
-
-def tok_ids(tok: nv.NeutrinoTokenizer, text: str) -> list[int]:
-    return tok.tok.encode(text, add_special_tokens=False).ids
-
-
-def text_seq(tok: nv.NeutrinoTokenizer, text: str) -> list[int]:
-    return tok_ids(tok, text) + [END_MESSAGE, EOS]
-
-
-def sse_payloads(data: bytes) -> list[str] | None:
-    text = data.decode("utf-8", "replace")
-    lines = [ln for ln in text.splitlines() if ln.strip()]
-    if not lines:
-        return None
-    if not all(ln.startswith("data: ") for ln in lines):
-        return None
-    return [ln[len("data: "):] for ln in lines]
-
-
-@contextlib.contextmanager
-def fake_server(tok: nv.NeutrinoTokenizer, *, max_seq: int = 128, **kwargs):
-    fake = FakeEngine(max_seq=max_seq)
-    gen = nv.Generator(fake, tok)
-    server = nv.make_server(gen, "127.0.0.1", 0, **kwargs)
-    thread = threading.Thread(target=server.serve_forever,
-                              kwargs={"poll_interval": 0.02}, daemon=True)
-    thread.start()
-    try:
-        yield server, fake
-    finally:
-        server.initiate_shutdown()
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=3.0)
-
-
 def suite_http(s: Suite) -> None:
     log_buf = io.StringIO()
     with contextlib.redirect_stderr(log_buf):
@@ -1628,7 +1514,7 @@ def _suite_http_body(s: Suite) -> None:
 # ---------------------------------------------------------------------------
 def suite_portability(s: Suite, report: dict) -> None:
     findings = []
-    needle = "/home/" + "johann"
+    needle = "/home/"
     patterns = ["scripts/*.sh", "scripts/*.py", "tests/*.cpp", "tests/*.py", "tools/*.py"]
     for pat in patterns:
         for p in sorted(ROOT.glob(pat)):

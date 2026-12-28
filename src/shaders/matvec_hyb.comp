@@ -15,10 +15,7 @@ shared float sx[576];
 shared uint sbits[32 * 39];
 shared float pred[128];
 
-uint load16(uint byte_off) {
-  uint w = pay[byte_off >> 2];
-  return (w >> ((byte_off & 3u) * 8u)) & 0xffffu;
-}
+#include "load16.glsl"
 
 void main() {
   uint tid = gl_LocalInvocationID.x;

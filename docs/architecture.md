@@ -505,3 +505,49 @@ those ports are avoided deliberately on the reference machine.
 - [`troubleshooting.md`](troubleshooting.md) — common failures and fixes.
 - [`benchmarks.json`](benchmarks.json) / [`verification.md`](verification.md) —
   measured numbers and captured evidence.
+
+---
+
+## 10. Size, duplication, and allowlist rationale
+
+The offline repository scanner (advisory) flags four files over its
+1,500-line budget and structurally repeated blocks in quantization/test code. These are deliberate and tracked in
+[`BULLSHIT_ALLOW.md`](BULLSHIT_ALLOW.md) (owner, reason, expiry 2027-06-30):
+
+- **`tools/neutrino.py` (~3.1k lines):** one self-contained frontend file holds
+  the tokenizer/template, sampler, streaming parser, request validation,
+  OpenAI HTTP/SSE server (auth, CORS/Host, framing limits, queue, cancellation,
+  config), CLI and systemd-facing entrypoint. `scripts/install_local.sh` copies
+  this single file; splitting it into modules would add packaging/import
+  churn with no runtime benefit.
+- **`src/vulkan_backend.cpp` (~2.0k lines):** one translation unit owns the
+  Vulkan device/capability setup, descriptor-set and pipeline cache, full
+  48-pass GPU graph, compressed/fp16 KV store, prompt snapshot and the legacy
+  per-op fallback path. Splitting graph state across files would expose opaque
+  Vulkan lifetimes and is not worth the risk for a low-severity line-budget
+  heuristic.
+- **`tests/test_deep.py` / `tests/test_harness.py` (~1.6k/1.7k lines):**
+  explicit scenario tables and assertions for validation, HTTP hardening,
+  prompt cache, loader robustness and fake-engine API/CLI behavior. They are
+  intentionally verbose and independent of the implementation; compressing or
+  merging checks could silently drop coverage, and the entrypoints, report
+  JSON schema and CI invocations are stable contracts.
+- **`src/kernels_cpu.cpp` repeated blocks:** the NF4/NF5/NF3 row kernels share
+  the same outer row/tile/group loop scaffold but each has a distinct
+  decoding body (NEON and scalar branches). The scaffold is repeated (~10
+  distinct 5-line blocks) to keep each quant kernel inlined and auditable;
+  templating the hot loops risks codegen/perf changes for minimal LOC gain, so
+  no <20-line safe dedupe exists.
+- **GLSL repeated blocks (`g_attn_chunk`, `g_matvec_nf3`, `matvec_nf3`):**
+  shared helpers (`ld16/load16`, FWHT/hash helpers, common defines) were
+  deduplicated into `src/shaders/common.glsl` and `src/shaders/load16.glsl`.
+  Remaining scanner hits are per-shader `#include`/layout/push-constant
+  preambles and deliberate NF3/NF4/NF5 matvec variant structure that must stay
+  separate specializations for SPIR-V/register budgeting.
+- **`tests/test_kernels.cpp` repeated blocks:** independent reference
+  implementations and randomized fixtures for NF4/NF5/NF3 intentionally repeat
+  the same loop shape per format so each numerical reference is standalone;
+  abstracting them would obscure parity debugging and save little.
+
+New real issues (claims, hygiene, dead code) are still expected to be fixed
+rather than allowlisted; allowlist entries are reviewed at expiry.

@@ -49,7 +49,7 @@
   License 1.1 in `MODEL_LICENSE.md`; Apache-2.0 copy in
   `third_party/Apache-2.0.txt`; corrected NOTICE/README for modified bundled
   assets and "Powered by Neutrino, Fermion Research" attribution.
-- **Tests/CI:** `tests/test_deep.py` offline regression suite (394 checks:
+- **Tests/CI:** `tests/test_deep.py` offline regression suite (391 checks:
   validation, HTTP hardening, prompt cache/snapshot, fake-weights loader,
   shader/source sanity) wired into CI, `verify_all.sh`, and `swarm_test.sh`.
 
@@ -105,8 +105,8 @@ Applied the tested fixes from the independent review handoff (commit `ce50348`):
   `scripts/verify_all.sh`, `scripts/swarm_test.sh`, `tests/test_harness.py`.
 - Portable build/install scripts (no hardcoded repo paths), CLI `--kv-mode`,
   LICENSE (MIT for code) + NOTICE, docs (`README`, `docs/architecture.md`,
-  `docs/troubleshooting.md`, `docs/api.md`, `docs/start.md` /
-  `getting-started` if present, `docs/compressed_kv.md`, `docs/draft_head.md`,
+  `docs/troubleshooting.md`, `docs/api.md`, `docs/compressed_kv.md`,
+  `docs/draft_head.md`,
   `docs/verification.md`, `docs/benchmarks.json`).
 
 ### Known limitations

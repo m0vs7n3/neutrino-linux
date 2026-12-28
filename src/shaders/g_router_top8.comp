@@ -9,7 +9,7 @@ layout(std430, binding = 3) buffer ST { float st[]; };
 shared float sc_raw[128];
 shared float sc_bias[128];
 shared float buf[8];
-float ldf(uint off) { return uintBitsToFloat(s[off >> 2]); }
+#include "common.glsl"
 void main() {
   uint tid = gl_LocalInvocationID.x;
   uint e = tid;

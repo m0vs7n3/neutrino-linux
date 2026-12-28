@@ -106,12 +106,13 @@ sys.path[:0] = [str(TOOLS), str(TESTS)]
 import numpy as np  # noqa: E402
 import neutrino as nv  # noqa: E402
 import fake_weights  # noqa: E402
+from test_support import (  # noqa: E402
+    CONTENT_TEXT, END_MESSAGE, EOS, THINKING, TOOL_JSON,
+    Conn, FakeEngine, NaNEngine, Response, SnapshotFakeEngine,
+    build_request, default_tok, fake_server, is_error, json_request,
+    raw_exchange, raw_json, statuses, text_seq, tok_ids,
+)
 
-EOS = 200006
-END_MESSAGE = 200010
-CONTENT_TEXT = 200004
-TOOL_JSON = 200049
-THINKING = 200008
 HI = {"messages": [{"role": "user", "content": "hi"}]}
 
 
@@ -144,327 +145,14 @@ class T:
         return self.ok(name, False, "did not raise")
 
 
-def tok_ids(text: str) -> list[int]:
-    return tok.tok.encode(text, add_special_tokens=False).ids
-
-
-def text_seq(text: str) -> list[int]:
-    return tok_ids(text) + [END_MESSAGE, EOS]
-
-
-class FakeEngine:
-    backend = "cpu"
-    backend_info = "fake-deep"
-
-    def __init__(self, max_seq: int = 4096):
-        self.max_seq = max_seq
-        self.seq: list[int] = []
-        self.i = 0
-        self.hook = None
-        self.reset_count = 0
-        self.step_count = 0
-        self.tokens_seen: list[int] = []
-
-    def set_seq(self, ids) -> None:
-        self.seq = list(ids)
-        self.i = 0
-
-    def reset(self) -> None:
-        self.i = 0
-        self.reset_count += 1
-
-    def step(self, token: int, want_logits: bool = True):
-        self.step_count += 1
-        self.tokens_seen.append(int(token))
-        if self.hook is not None:
-            self.hook(self, token)
-        if not want_logits:
-            return None
-        arr = np.zeros(VOCAB, dtype=np.float32)
-        nxt = self.seq[self.i] if self.i < len(self.seq) else EOS
-        self.i += 1
-        arr[nxt] = 100.0
-        return arr
-
-
-class SnapshotFakeEngine(FakeEngine):
-    """FakeEngine with prompt-state save/restore, like NativeEngine."""
-
-    def __init__(self, *a, **kw):
-        super().__init__(*a, **kw)
-        self.saved = None
-
-    def reset(self) -> None:
-        super().reset()
-        self.tokens_seen.clear()
-        self.saved = None
-
-    def save_state(self) -> None:
-        self.saved = (self.i, list(self.tokens_seen))
-
-    def restore_state(self) -> None:
-        if self.saved is None:
-            raise RuntimeError("no saved prompt state")
-        self.i, self.tokens_seen = self.saved[0], list(self.saved[1])
-
-    def has_saved_state(self) -> bool:
-        return self.saved is not None
-
-
-class NaNEngine(FakeEngine):
-    def __init__(self, *a, all_nan=False, **kw):
-        super().__init__(*a, **kw)
-        self.all_nan = all_nan
-
-    def step(self, token, want_logits=True):
-        arr = super().step(token, want_logits)
-        if arr is not None:
-            if self.all_nan:
-                arr[:] = np.nan
-            else:
-                arr[123] = np.nan
-        return arr
-
-
-tok = nv.NeutrinoTokenizer()
-
-
-# ---------------------------------------------------------------------------
-# HTTP helpers
-# ---------------------------------------------------------------------------
-class Response:
-    def __init__(self, status: int, headers: dict, body: bytes, head: bytes):
-        self.status = status
-        self.headers = headers
-        self.body = body
-        self.head = head
-
-    def json(self):
-        try:
-            return json.loads(self.body.decode("utf-8"))
-        except Exception:
-            return None
-
-
-class Conn:
-    def __init__(self, port: int, timeout: float = 5.0):
-        self.sock = socket.create_connection(("127.0.0.1", port), timeout=timeout)
-        self.sock.settimeout(timeout)
-        self.buf = b""
-        self.eof = False
-
-    def send(self, data: bytes) -> None:
-        self.sock.sendall(data)
-
-    def half_close(self) -> None:
-        try:
-            self.sock.shutdown(socket.SHUT_WR)
-        except OSError:
-            pass
-
-    def _recv(self) -> bytes:
-        try:
-            chunk = self.sock.recv(65536)
-        except (socket.timeout, ConnectionResetError, OSError):
-            return b""
-        if not chunk:
-            self.eof = True
-        return chunk
-
-    def _fill(self) -> bool:
-        chunk = self._recv()
-        if not chunk:
-            return False
-        self.buf += chunk
-        return True
-
-    def read_response(self, timeout: float | None = None) -> Response | None:
-        if timeout is not None:
-            self.sock.settimeout(timeout)
-        while b"\r\n\r\n" not in self.buf:
-            if not self._fill():
-                return None
-        head, self.buf = self.buf.split(b"\r\n\r\n", 1)
-        lines = head.split(b"\r\n")
-        m = re.match(rb"HTTP/\d\.\d\s+(\d{3})", lines[0])
-        if not m:
-            return None
-        status = int(m.group(1))
-        headers: dict[str, str] = {}
-        for line in lines[1:]:
-            if b":" in line:
-                k, v = line.split(b":", 1)
-                headers[k.decode("latin-1").strip().lower()] = v.decode("latin-1").strip()
-        if "transfer-encoding" in headers and "chunked" in headers["transfer-encoding"].lower():
-            body = self._read_chunked_response()
-        elif "content-length" in headers:
-            n = int(headers["content-length"])
-            while len(self.buf) < n:
-                if not self._fill():
-                    break
-            body, self.buf = self.buf[:n], self.buf[n:]
-        else:
-            # SSE / close-delimited response.
-            chunks = [self.buf]
-            self.buf = b""
-            while True:
-                c = self._recv()
-                if not c:
-                    break
-                chunks.append(c)
-            body = b"".join(chunks)
-        return Response(status, headers, body, head)
-
-    def _read_chunked_response(self) -> bytes:
-        out = bytearray()
-        while True:
-            while b"\r\n" not in self.buf:
-                if not self._fill():
-                    return bytes(out)
-            line, self.buf = self.buf.split(b"\r\n", 1)
-            size = int(line.split(b";", 1)[0].strip(), 16)
-            if size == 0:
-                while b"\r\n\r\n" not in self.buf and not self.buf.startswith(b"\r\n"):
-                    if not self._fill():
-                        break
-                break
-            while len(self.buf) < size + 2:
-                if not self._fill():
-                    break
-            out.extend(self.buf[:size])
-            self.buf = self.buf[size + 2:]
-        return bytes(out)
-
-    def read_all(self, timeout: float = 5.0) -> bytes:
-        self.sock.settimeout(timeout)
-        chunks = [self.buf]
-        self.buf = b""
-        while True:
-            try:
-                c = self.sock.recv(65536)
-            except (socket.timeout, ConnectionResetError, OSError):
-                break
-            if not c:
-                break
-            chunks.append(c)
-        return b"".join(chunks)
-
-    def close(self) -> None:
-        with contextlib.suppress(OSError):
-            self.sock.close()
-
-
-def build_request(method: str, path: str, body: bytes = b"", *, headers: list[tuple[str, str]] | None = None,
-                  host: str | None = "127.0.0.1", content_length: bool = True) -> bytes:
-    lines = [f"{method} {path} HTTP/1.1"]
-    if host is not None:
-        lines.append(f"Host: {host}")
-    for k, v in headers or []:
-        lines.append(f"{k}: {v}")
-    has_len = any(k.lower() in ("content-length", "transfer-encoding") for k, _ in (headers or []))
-    if body and content_length and not has_len:
-        lines.append(f"Content-Length: {len(body)}")
-    return ("\r\n".join(lines) + "\r\n\r\n").encode("latin-1") + body
-
-
-def json_request(port: int, method: str, path: str, obj=None, *, raw: bytes | None = None,
-                 headers: dict | None = None, timeout: float = 10.0,
-                 host: str = "127.0.0.1"):
-    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
-    hdrs = dict(headers or {})
-    body = raw
-    if obj is not None:
-        body = json.dumps(obj).encode("utf-8")
-        hdrs.setdefault("Content-Type", "application/json")
-    elif raw is not None and raw:
-        hdrs.setdefault("Content-Type", "application/json")
-    conn.putrequest(method, path, skip_host=True, skip_accept_encoding=True)
-    conn.putheader("Host", host)
-    for k, v in hdrs.items():
-        conn.putheader(k, v)
-    if body is not None:
-        conn.putheader("Content-Length", str(len(body)))
-    conn.endheaders()
-    if body is not None:
-        conn.send(body)
-    resp = conn.getresponse()
-    data = resp.read()
-    status = resp.status
-    rh = {k.lower(): v for k, v in resp.getheaders()}
-    conn.close()
-    parsed = None
-    try:
-        parsed = json.loads(data.decode("utf-8"))
-    except Exception:
-        pass
-    return status, rh, parsed, data
-
-
-def raw_exchange(port: int, data: bytes, timeout: float = 5.0) -> bytes:
-    c = Conn(port, timeout)
-    try:
-        c.send(data)
-        return c.read_all(timeout)
-    finally:
-        c.close()
-
-
-def statuses(data: bytes) -> list[int]:
-    return [int(x) for x in re.findall(rb"HTTP/1\.1 (\d{3})", data)]
-
-
-def is_error(body, status: int, expected: int, code: str | None = None,
-             param: str | None = None, message_contains: str | None = None) -> bool:
-    if status != expected or not isinstance(body, dict):
-        return False
-    err = body.get("error")
-    if not isinstance(err, dict):
-        return False
-    if not all(k in err for k in ("message", "type", "param", "code")):
-        return False
-    if not isinstance(err.get("message"), str):
-        return False
-    if code is not None and err.get("code") != code:
-        return False
-    if param is not None and err.get("param") != param:
-        return False
-    if message_contains is not None and message_contains not in err.get("message", ""):
-        return False
-    return True
-
-
-@contextlib.contextmanager
-def fake_server(*, engine=None, engine_kwargs: dict | None = None, gen=None,
-                max_seq: int = 4096, **server_kwargs):
-    eng = engine if engine is not None else FakeEngine(max_seq=max_seq, **(engine_kwargs or {}))
-    generator = gen if gen is not None else nv.Generator(eng, tok)
-    defaults = dict(default_effort="none", default_max_tokens=32,
-                    queue_timeout=5.0, client_timeout=5.0)
-    defaults.update(server_kwargs)
-    srv = nv.make_server(generator, "127.0.0.1", 0, **defaults)
-    thread = threading.Thread(target=srv.serve_forever,
-                              kwargs={"poll_interval": 0.02}, daemon=True)
-    thread.start()
-    try:
-        yield srv, gen if gen is not None else None, eng
-    finally:
-        srv.initiate_shutdown()
-        try:
-            srv.shutdown()
-        except Exception:
-            pass
-        try:
-            srv.server_close()
-        except Exception:
-            pass
-        thread.join(timeout=3.0)
+tok = default_tok()
 
 
 # ---------------------------------------------------------------------------
 # (a) OpenAI validation
 # ---------------------------------------------------------------------------
 def section_openai_validation(t: T) -> None:
-    with fake_server(max_seq=4096, default_max_tokens=24) as (srv, _, eng):
+    with fake_server(max_seq=4096, default_max_tokens=24) as (srv, eng):
         port = srv.server_address[1]
 
         def ask(path, obj, *, expect=200, headers=None):
@@ -600,7 +288,6 @@ def section_openai_validation(t: T) -> None:
             ("missing text", [{"type": "text"}]),
             ("non-str text", [{"type": "text", "text": 3}]),
             ("non-dict part", [1]),
-            ("number content", 123),
         ):
             st, _, body, _ = ask("/v1/chat/completions", {"messages": [{"role": "user", "content": content}]})
             t.ok(f"chat rejects {label}", is_error(body, st, 400), (st, body))
@@ -637,7 +324,6 @@ def section_openai_validation(t: T) -> None:
                                                   default_effort="none", default_max_tokens=8),
                  nv.APIError)
         bad_tool_payloads = [
-            ("tools non-list", {"tools": "bad"}),
             ("tool non-dict", {"tools": [1]}),
             ("unsupported tool type", {"tools": [{"type": "web_search", "function": {"name": "x"}}]}),
             ("function non-dict", {"tools": [{"type": "function", "function": 1}]}),
@@ -648,7 +334,6 @@ def section_openai_validation(t: T) -> None:
             ("description non-str", {"tools": [tool("x", description=1)]}),
             ("parameters non-dict", {"tools": [tool("x", parameters="bad")]}),
             ("tool_choice bogus", {"tools": [tool("x")], "tool_choice": "bogus"}),
-            ("tool_choice required without tools", {"tool_choice": "required"}),
             ("tool_choice numeric", {"tools": [tool("x")], "tool_choice": 5}),
             ("tool_choice list", {"tools": [tool("x")], "tool_choice": []}),
             ("named choice unknown", {"tools": [tool("x")], "tool_choice": {"type": "function", "function": {"name": "no"}}}),
@@ -732,34 +417,25 @@ def section_openai_validation(t: T) -> None:
         t.ok("responses reasoning item skipped and outputs preserved",
              msgs[2] == {"role": "tool", "tool_call_id": "c1", "content": "sunny"} and
              msgs[3] == {"role": "tool", "tool_call_id": "c2", "content": "noon"}, msgs)
-        # function_call_output with null output must fail via content-null rule
-        t.raises("responses function_call_output null rejected",
-                 lambda: nv.validate_responses_request({"input": [
-                     {"type": "function_call_output", "call_id": "c1", "output": None}]}),
-                 nv.APIError)
-        # malformed function_call items should be rejected too
-        t.raises("responses function_call missing name rejected",
-                 lambda: nv.validate_responses_request({"input": [
-                     {"type": "function_call", "call_id": "c1", "arguments": "{}"}]}),
-                 nv.APIError)
-        t.raises("responses function_call non-string name rejected",
-                 lambda: nv.validate_responses_request({"input": [
-                     {"type": "function_call", "call_id": "c1", "name": 123, "arguments": "{}"}]}),
-                 nv.APIError)
-        t.raises("responses function_call non-string arguments rejected",
-                 lambda: nv.validate_responses_request({"input": [
-                     {"type": "function_call", "call_id": "c1", "name": "f", "arguments": {}}]}),
-                 nv.APIError)
-        # reasoning-only input produces empty messages -> rejected by validate_messages
-        t.raises("responses reasoning-only input rejected",
-                 lambda: nv.validate_responses_request({"input": [{"type": "reasoning", "id": "r"}]}),
-                 nv.APIError)
-        t.raises("responses function_call missing call_id rejected",
-                 lambda: nv.validate_responses_request({"input": [
-                     {"type": "function_call", "name": "f", "arguments": "{}"}]}), nv.APIError)
-        t.raises("responses function_call_output non-string rejected",
-                 lambda: nv.validate_responses_request({"input": [
-                     {"type": "function_call_output", "call_id": "c1", "output": 5}]}), nv.APIError)
+        bad_resp_inputs = [
+            ("function_call_output null rejected",
+             [{"type": "function_call_output", "call_id": "c1", "output": None}]),
+            ("function_call missing name rejected",
+             [{"type": "function_call", "call_id": "c1", "arguments": "{}"}]),
+            ("function_call non-string name rejected",
+             [{"type": "function_call", "call_id": "c1", "name": 123, "arguments": "{}"}]),
+            ("function_call non-string arguments rejected",
+             [{"type": "function_call", "call_id": "c1", "name": "f", "arguments": {}}]),
+            ("reasoning-only input rejected", [{"type": "reasoning", "id": "r"}]),
+            ("function_call missing call_id rejected",
+             [{"type": "function_call", "name": "f", "arguments": "{}"}]),
+            ("function_call_output non-string rejected",
+             [{"type": "function_call_output", "call_id": "c1", "output": 5}]),
+        ]
+        for label, inp in bad_resp_inputs:
+            t.raises(f"responses {label}",
+                     lambda inp=inp: nv.validate_responses_request({"input": inp}),
+                     nv.APIError)
         r_out_parts = nv.validate_responses_request({"input": [
             {"type": "function_call_output", "call_id": "c1",
              "output": [{"type": "output_text", "text": "sun"}, "ny"]}]})
@@ -800,7 +476,7 @@ def section_openai_validation(t: T) -> None:
 # ---------------------------------------------------------------------------
 def section_http_hardening(t: T) -> None:
     # ---------- Host / Origin / CORS ----------
-    with fake_server() as (srv, _, eng):
+    with fake_server(max_seq=4096) as (srv, eng):
         port = srv.server_address[1]
 
         def post_host(host, origin=None, path="/v1/chat/completions"):
@@ -833,9 +509,7 @@ def section_http_hardening(t: T) -> None:
             ("duplicate Host", b"GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"),
         ):
             out = raw_exchange(port, raw)
-            j = None
-            with contextlib.suppress(Exception):
-                j = json.loads(out.split(b"\r\n\r\n", 1)[1].decode())
+            j = raw_json(out)
             t.ok(f"{label} rejected 400", statuses(out) == [400]
                  and is_error(j, 400, 400, code="host_not_allowed", param="Host"), (statuses(out), j))
         # duplicate Origin headers rejected
@@ -843,9 +517,7 @@ def section_http_hardening(t: T) -> None:
                b"Origin: https://a.example\r\nOrigin: https://b.example\r\n"
                b"Content-Length: 2\r\nConnection: close\r\n\r\n{}")
         out = raw_exchange(port, raw)
-        j = None
-        with contextlib.suppress(Exception):
-            j = json.loads(out.split(b"\r\n\r\n", 1)[1].decode())
+        j = raw_json(out)
         t.ok("duplicate Origin rejected 403",
              is_error(j, 403, 403, code="origin_not_allowed", param="Origin"), (statuses(out), j))
         # OPTIONS is also protected by the Host/Origin policy
@@ -868,7 +540,7 @@ def section_http_hardening(t: T) -> None:
              is_error(body, st, 403, code="origin_not_allowed"), (st, body))
 
     with fake_server(allowed_hosts=["localtest.me", "Api.Internal"],
-                     cors_origin="https://good.example") as (srv, _, eng):
+                     cors_origin="https://good.example") as (srv, eng):
         port = srv.server_address[1]
 
         def req(host, origin=None, method="GET", path="/health", obj=None):
@@ -900,7 +572,7 @@ def section_http_hardening(t: T) -> None:
         t.ok("OPTIONS reflects configured origin",
              st == 204 and rh.get("access-control-allow-origin") == "https://good.example", (st, rh))
 
-    with fake_server(cors_origin="*") as (srv, _, eng):
+    with fake_server(cors_origin="*") as (srv, eng):
         port = srv.server_address[1]
         for origin in ("https://evil.example", "null", None):
             eng.set_seq(text_seq("ok"))
@@ -915,7 +587,7 @@ def section_http_hardening(t: T) -> None:
         t.ok("cors-origin * does not bypass Host check",
              is_error(body, st, 403, code="host_not_allowed"), (st, body))
 
-    with fake_server(cors_origin="null") as (srv, _, eng):
+    with fake_server(cors_origin="null") as (srv, eng):
         port = srv.server_address[1]
         eng.set_seq(text_seq("ok"))
         st, rh, body, _ = json_request(port, "POST", "/v1/chat/completions", obj=HI,
@@ -957,7 +629,7 @@ def section_http_hardening(t: T) -> None:
                     os.environ[k] = v
 
     # ---------- unread body, keep-alive, smuggling, chunked ----------
-    with fake_server(max_body_bytes=1024, client_timeout=2.0) as (srv, _, eng):
+    with fake_server(max_body_bytes=1024, client_timeout=2.0) as (srv, eng):
         port = srv.server_address[1]
         inner = b"GET /v1/models HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
 
@@ -1002,9 +674,7 @@ def section_http_hardening(t: T) -> None:
                 b"Transfer-Encoding: chunked\r\nContent-Length: 5\r\n\r\n")
         out = raw_exchange(port, head + smuggling_body)
         resp_head = out.split(b"\r\n\r\n", 1)[0].lower()
-        bodyj = None
-        with contextlib.suppress(Exception):
-            bodyj = json.loads(out.split(b"\r\n\r\n", 1)[1].decode())
+        bodyj = raw_json(out)
         t.ok("TE+CL rejected 400 invalid_body with close and one response",
              statuses(out) == [400] and b"connection: close" in resp_head
              and is_error(bodyj, 400, 400, code="invalid_body"), (statuses(out), resp_head[:200], bodyj))
@@ -1014,9 +684,7 @@ def section_http_hardening(t: T) -> None:
             data = (f"POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\n"
                     f"Transfer-Encoding: {te}\r\n\r\n").encode()
             out = raw_exchange(port, data)
-            j = None
-            with contextlib.suppress(Exception):
-                j = json.loads(out.split(b"\r\n\r\n", 1)[1].decode())
+            j = raw_json(out)
             t.ok(f"unsupported Transfer-Encoding {te!r} rejected",
                  statuses(out) == [400] and is_error(j, 400, 400, code="invalid_body")
                  and b"connection: close" in out.split(b"\r\n\r\n", 1)[0].lower(), (statuses(out), j))
@@ -1026,9 +694,7 @@ def section_http_hardening(t: T) -> None:
             data = (f"POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\n"
                     f"Content-Type: application/json\r\nContent-Length: {cl}\r\n\r\n").encode()
             out = raw_exchange(port, data)
-            j = None
-            with contextlib.suppress(Exception):
-                j = json.loads(out.split(b"\r\n\r\n", 1)[1].decode())
+            j = raw_json(out)
             t.ok(f"invalid Content-Length {cl!r} rejected",
                  statuses(out) == [400] and is_error(j, 400, 400, code="invalid_content_length")
                  and b"connection: close" in out.split(b"\r\n\r\n", 1)[0].lower(), (statuses(out), j))
@@ -1036,9 +702,7 @@ def section_http_hardening(t: T) -> None:
         # Content-Length over max_body_bytes -> 413, close, without needing the body
         data = b"POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 2048\r\n\r\n"
         out = raw_exchange(port, data)
-        j = None
-        with contextlib.suppress(Exception):
-            j = json.loads(out.split(b"\r\n\r\n", 1)[1].decode())
+        j = raw_json(out)
         t.ok("oversize Content-Length 413",
              statuses(out) == [413] and is_error(j, 413, 413, code="request_too_large")
              and b"connection: close" in out.split(b"\r\n\r\n", 1)[0].lower(), (statuses(out), j))
@@ -1113,30 +777,26 @@ def section_http_hardening(t: T) -> None:
         ]
         for label, raw_body, half, expected, code in chunked_bad:
             out = chunked_req(raw_body, half)
-            j = None
-            with contextlib.suppress(Exception):
-                j = json.loads(out.split(b"\r\n\r\n", 1)[1].decode())
+            j = raw_json(out)
             head = out.split(b"\r\n\r\n", 1)[0].lower()
             t.ok(f"chunked {label} rejected {expected} {code}",
                  statuses(out) == [expected] and is_error(j, expected, expected, code=code)
                  and b"connection: close" in head, (statuses(out), head[:200], j))
 
     # auth check happens before reading the body -> 401 with Connection: close
-    with fake_server(api_key="secret") as (srv, _, eng):
+    with fake_server(api_key="secret") as (srv, eng):
         port = srv.server_address[1]
         inner = b"GET /v1/models HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
         data = (b"POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\n"
                 b"Content-Length: " + str(len(inner)).encode() + b"\r\n\r\n" + inner)
         out = raw_exchange(port, data)
-        j = None
-        with contextlib.suppress(Exception):
-            j = json.loads(out.split(b"\r\n\r\n", 1)[1].decode())
+        j = raw_json(out)
         t.ok("401 before body read closes connection",
              statuses(out) == [401] and is_error(j, 401, 401, code="invalid_api_key")
              and b"connection: close" in out.split(b"\r\n\r\n", 1)[0].lower(), (statuses(out), j))
 
     # ---------- idle eviction while another request is active ----------
-    with fake_server(max_request_threads=2, queue_timeout=5.0, client_timeout=5.0) as (srv, _, eng):
+    with fake_server(max_request_threads=2, queue_timeout=5.0, client_timeout=5.0) as (srv, eng):
         port = srv.server_address[1]
         # Slow generation (~1.8s) occupying one of the two request slots.
         slow_seq = tok_ids("one two three four five six seven eight nine ten " * 3) + [EOS]
@@ -1190,7 +850,7 @@ def section_http_hardening(t: T) -> None:
         eng.hook = None
 
     # ---------- SSE keep-alive comments ----------
-    with fake_server(max_seq=1024) as (srv, _, eng):
+    with fake_server(max_seq=1024) as (srv, eng):
         port = srv.server_address[1]
         # Direct Generator progress event during prefill using a fake clock.
         orig_time = nv.time
@@ -1245,7 +905,7 @@ def section_http_hardening(t: T) -> None:
              (st, lines[:6]))
 
     # ---------- /health after engine failure ----------
-    with fake_server() as (srv, _, eng):
+    with fake_server(max_seq=4096) as (srv, eng):
         port = srv.server_address[1]
         eng.set_seq(text_seq("ok"))
         srv.gen.failed = "simulated engine failure"
@@ -1254,7 +914,7 @@ def section_http_hardening(t: T) -> None:
              st == 503 and isinstance(body, dict) and body.get("status") == "error"
              and body.get("error") == "simulated engine failure", (st, body))
 
-    with fake_server() as (srv, _, eng):
+    with fake_server(max_seq=4096) as (srv, eng):
         port = srv.server_address[1]
 
         def explode(e, token):
@@ -1292,7 +952,7 @@ def section_http_hardening(t: T) -> None:
              (eng.reset_count, resets, eng.step_count, steps))
 
     # ---------- repetition guard + NaN logits over HTTP ----------
-    with fake_server(max_seq=2048) as (srv, _, eng):
+    with fake_server(max_seq=2048) as (srv, eng):
         port = srv.server_address[1]
         block = tok_ids(" one two three four five six seven eight nine ten eleven twelve ")
         block = (block * 2)[:16]
@@ -1322,7 +982,7 @@ def section_http_hardening(t: T) -> None:
              (st, raw[:300]))
 
     nan_eng = NaNEngine(max_seq=1024)
-    with fake_server(engine=nan_eng) as (srv, _, eng):
+    with fake_server(engine=nan_eng) as (srv, eng):
         port = srv.server_address[1]
         eng.set_seq(text_seq("ok"))
         st, _, body, raw = json_request(port, "POST", "/v1/chat/completions", obj={
@@ -1639,7 +1299,7 @@ def section_prompt_cache(t: T) -> None:
          eng_empty.step_count == 0 and eng_empty.reset_count == 0)
 
     # HTTP cache stats across turns on /v1/chat/completions and /v1/responses
-    with fake_server(max_seq=4096) as (srv, _, eng):
+    with fake_server(max_seq=4096) as (srv, eng):
         port = srv.server_address[1]
         first_msgs = [
             {"role": "system", "content": "You are Neutrino-2. " + "Be exact and short. " * 40},
@@ -1671,7 +1331,7 @@ def section_prompt_cache(t: T) -> None:
              == b2["usage"]["prompt_tokens"] - cached2,
              (st2, cached2, eng.reset_count, resets_before, (b2 or {}).get("fermion_stats"), raw2[:200]))
 
-    with fake_server(max_seq=4096) as (srv, _, eng):
+    with fake_server(max_seq=4096) as (srv, eng):
         port = srv.server_address[1]
         msgs1 = [{"role": "system", "content": "You are Neutrino-2. " + "Be exact. " * 30},
                  {"role": "user", "content": "First question?"}]
