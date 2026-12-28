@@ -91,7 +91,6 @@ bool EngineCPU::init(const FV51Weights* weights, uint32_t max_seq, uint32_t n_th
   mg_tmp_.assign(kD, 0.0f);
   mlp_xnorm_.assign(kD, 0.0f);
   mlp_xrot_.assign(kD, 0.0f);
-  mlp_xrot_h32_.assign(kD, 0.0f);
   mlp_xrot_h_.assign(kD, 0);
   router_scores_.assign(128, 0.0f);
   router_biased_.assign(128, 0.0f);

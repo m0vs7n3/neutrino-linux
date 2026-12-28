@@ -8,6 +8,7 @@ HTTP server and a small CLI. Self-contained venv: .venv/bin/python.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import ctypes
 import hmac
 import ipaddress
@@ -93,8 +94,6 @@ class NativeEngine:
     def __init__(self, weights: Path, max_seq: int, threads: int, lib_path: Path = DEFAULT_LIB, backend: str = "auto"):
         self.lib = ctypes.CDLL(str(lib_path))
         L = self.lib
-        L.n2_create.argtypes = [ctypes.c_char_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_char_p, ctypes.c_size_t]
-        L.n2_create.restype = ctypes.c_void_p
         L.n2_create_backend.argtypes = [ctypes.c_char_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_int, ctypes.c_char_p, ctypes.c_size_t]
         L.n2_create_backend.restype = ctypes.c_void_p
         L.n2_backend.argtypes = [ctypes.c_void_p]
@@ -144,9 +143,6 @@ class NativeEngine:
     def pos(self) -> int:
         return int(self.lib.n2_pos(self.handle))
 
-    def kv_bytes(self) -> int:
-        return int(self.lib.n2_kv_bytes(self.handle))
-
     def last_error(self) -> str:
         return self.lib.n2_last_error(self.handle).decode()
 
@@ -160,9 +156,6 @@ class NativeEngine:
 
     def has_saved_state(self) -> bool:
         return bool(self.lib.n2_has_saved_state(self.handle))
-
-    def saved_pos(self) -> int:
-        return int(self.lib.n2_saved_pos(self.handle))
 
     def step(self, token: int, want_logits: bool = True) -> Optional[np.ndarray]:
         r = self.lib.n2_step(self.handle, int(token), self._logits_ptr if want_logits else None)
@@ -367,91 +360,10 @@ class GenResult:
 
 def parse_generated(raw: str, initial_mode: str = "header") -> tuple[str, str, list[dict]]:
     """Split generated Neutrino text into (content, reasoning_content, tool_calls)."""
-    # Tokenizer markers are literal strings when special tokens are decoded.
-    pos = 0
-    mode = initial_mode
-    content: list[str] = []
-    reasoning: list[str] = []
-    tool_buf: Optional[list[str]] = None
-    tool_calls: list[dict] = []
-    marker_re = re.compile("|".join(re.escape(m) for m in MARKERS))
-
-    def flush_tool():
-        nonlocal tool_buf
-        if tool_buf is None:
-            return
-        payload = "".join(tool_buf).strip()
-        tool_buf = None
-        if not payload:
-            return
-        obj = None
-        for cut in range(0, min(6, len(payload)) + 1):
-            try:
-                obj = json.loads(payload[: len(payload) - cut] if cut else payload)
-                break
-            except Exception:
-                continue
-        if isinstance(obj, dict):
-            name = obj.get("name") or obj.get("tool") or ""
-            args = obj.get("args", obj.get("arguments", {}))
-            if isinstance(args, str):
-                args_s = args
-            else:
-                args_s = json.dumps(args, separators=(",", ":"), ensure_ascii=False)
-            tool_calls.append({
-                "id": "call_" + uuid.uuid4().hex[:24],
-                "type": "function",
-                "function": {"name": str(name), "arguments": args_s},
-            })
-        else:
-            content.append(payload)
-
-    while pos < len(raw):
-        m = marker_re.search(raw, pos)
-        if m is None:
-            chunk = raw[pos:]
-            if mode == "think":
-                reasoning.append(chunk)
-            elif mode == "tool":
-                if tool_buf is None:
-                    tool_buf = []
-                tool_buf.append(chunk)
-            elif mode in ("text",):
-                content.append(chunk)
-            break
-        if m.start() > pos:
-            chunk = raw[pos:m.start()]
-            if mode == "think":
-                reasoning.append(chunk)
-            elif mode == "tool":
-                if tool_buf is None:
-                    tool_buf = []
-                tool_buf.append(chunk)
-            elif mode == "text":
-                content.append(chunk)
-        tag = m.group(0)
-        pos = m.end()
-        if tag == "<|content_thinking|>":
-            mode = "think"
-        elif tag == "<|content_text|>":
-            mode = "text"
-        elif tag in ("<|content_invoke_tool_json|>", "<|content_invoke_tool_text|>"):
-            # Multiple tool blocks may follow each other without a message
-            # boundary; flush the previous block before starting a new one,
-            # matching IncrementalParser's semantics.
-            flush_tool()
-            mode = "tool"
-            tool_buf = []
-        elif tag in ("<|message_model|>", "<|message_user|>", "<|message_system|>", "<|message_tool|>"):
-            flush_tool()
-            mode = "header"
-        elif tag == "<|end_message|>":
-            flush_tool()
-            mode = "header"
-        elif tag in ("<|content_model_end_sampling|>", "<|end_turn|>", "<|unused_200011|>"):
-            pass
-    flush_tool()
-    return "".join(content), "".join(reasoning), tool_calls
+    parser = IncrementalParser(initial_mode)
+    parser.feed(raw)
+    parser.finish()
+    return "".join(parser.content_parts), "".join(parser.reasoning_parts), parser.tool_calls
 
 
 def initial_mode_from_prompt(prompt_text: str) -> str:
@@ -1939,10 +1851,10 @@ class NeutrinoHandler(BaseHTTPRequestHandler):
         except UnicodeEncodeError:
             return json.dumps(obj, ensure_ascii=True, separators=(",", ":")).encode("ascii")
 
-    def _send_json(self, obj: dict, code: int = 200, headers: Optional[dict] = None):
-        body = self._json_bytes(obj)
+    def _send_bytes(self, body: bytes, code: int, content_type: str,
+                    headers: Optional[dict] = None):
         self.send_response(code)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("X-Request-ID", self._request_id)
         self._cors_headers()
@@ -1957,21 +1869,11 @@ class NeutrinoHandler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError, TimeoutError, OSError):
             self.close_connection = True
 
+    def _send_json(self, obj: dict, code: int = 200, headers: Optional[dict] = None):
+        self._send_bytes(self._json_bytes(obj), code, "application/json; charset=utf-8", headers)
+
     def _send_text(self, text: str, code: int = 200, content_type: str = "text/plain; charset=utf-8"):
-        body = text.encode("utf-8")
-        self.send_response(code)
-        self.send_header("Content-Type", content_type)
-        self.send_header("Content-Length", str(len(body)))
-        self.send_header("X-Request-ID", self._request_id)
-        self._cors_headers()
-        self.end_headers()
-        if self.command == "HEAD":
-            return
-        try:
-            self.wfile.write(body)
-            self.wfile.flush()
-        except (BrokenPipeError, ConnectionResetError, TimeoutError, OSError):
-            self.close_connection = True
+        self._send_bytes(text.encode("utf-8"), code, content_type)
 
     def _send_api_error(self, e: APIError):
         self._extra["error_code"] = e.code or e.type
@@ -2011,16 +1913,7 @@ class NeutrinoHandler(BaseHTTPRequestHandler):
             return False
 
     def _sse_done(self) -> bool:
-        try:
-            self.wfile.write(b"data: [DONE]\n\n")
-            self.wfile.flush()
-            return True
-        except (BrokenPipeError, ConnectionResetError, TimeoutError, OSError):
-            self._client_gone = True
-            self._extra["client_disconnected"] = True
-            self._cancel_event.set()
-            self.close_connection = True
-            return False
+        return self._sse_write(b"data: [DONE]\n\n")
 
     def do_OPTIONS(self):
         self._dispatch("OPTIONS")
@@ -2503,6 +2396,56 @@ class NeutrinoHandler(BaseHTTPRequestHandler):
         threading.Thread(target=monitor, daemon=True).start()
         return stop
 
+    @contextlib.contextmanager
+    def _generation_session(self):
+        srv = self.server
+        self._acquire_generation()
+        srv.register_cancel(self._cancel_event)
+        monitor_stop = self._start_disconnect_monitor()
+        streams = []
+        try:
+            yield streams
+        finally:
+            for stream in streams:
+                try:
+                    stream.close()
+                except Exception:
+                    pass
+            monitor_stop.set()
+            srv.unregister_cancel(self._cancel_event)
+            self._release_generation()
+
+    def _stream_guard(self, run) -> None:
+        try:
+            run()
+        except GenerationCancelled:
+            self._extra["cancelled"] = True
+            self.server.metrics.record_cancel()
+            self._cancel_event.set()
+        except Exception as e:
+            if not self._client_gone:
+                self.server.metrics.record_error("generation_failed")
+                self._extra["error_code"] = "generation_failed"
+                self._sse_send({"error": {
+                    "message": f"generation failed: {e}", "type": "server_error",
+                    "param": None, "code": "generation_failed",
+                }})
+                self._sse_done()
+
+    def _sse_finish(self, cid: str, created: int, obj: str, final_choice: dict,
+                    usage: dict, include_usage: bool) -> None:
+        if not self._sse_send({
+            "id": cid, "object": obj, "created": created, "model": MODEL_ID,
+            "choices": [final_choice],
+        }):
+            return
+        if include_usage and not self._sse_send({
+            "id": cid, "object": obj, "created": created, "model": MODEL_ID,
+            "choices": [], "usage": usage,
+        }):
+            return
+        self._sse_done()
+
     def _collect_stream_result(self, gen_stream):
         result = None
         stats = None
@@ -2550,11 +2493,7 @@ class NeutrinoHandler(BaseHTTPRequestHandler):
         self._extra["stream"] = parsed["stream"]
         cid = "chatcmpl-" + uuid.uuid4().hex[:24]
         created = int(time.time())
-        self._acquire_generation()
-        srv.register_cancel(self._cancel_event)
-        monitor_stop = self._start_disconnect_monitor()
-        gen_stream = None
-        try:
+        with self._generation_session() as streams:
             gen_stream = srv.gen.generate_stream(
                 parsed["messages"], reasoning_effort=parsed["effort"],
                 enable_thinking=parsed["enable_thinking"],
@@ -2562,6 +2501,7 @@ class NeutrinoHandler(BaseHTTPRequestHandler):
                 top_p=parsed["top_p"], seed=parsed["seed"], tools=parsed["tools"],
                 thinking_budget=parsed["thinking_budget"], stop=parsed["stop"],
                 prompt_override=prompt_override, cancel=self._cancel_checker())
+            streams.append(gen_stream)
             if parsed["stream"]:
                 self._stream_chat_completions(gen_stream, parsed, cid, created)
                 return
@@ -2583,15 +2523,6 @@ class NeutrinoHandler(BaseHTTPRequestHandler):
                 "usage": result.usage(),
                 "fermion_stats": self._stats(result, stats),
             })
-        finally:
-            if gen_stream is not None:
-                try:
-                    gen_stream.close()
-                except Exception:
-                    pass
-            monitor_stop.set()
-            srv.unregister_cancel(self._cancel_event)
-            self._release_generation()
 
     def _stream_chat_completions(self, gen_stream, parsed: dict, cid: str, created: int):
         self._start_sse()
@@ -2603,8 +2534,9 @@ class NeutrinoHandler(BaseHTTPRequestHandler):
         }
         if not self._sse_send(initial):
             return
-        result = None
-        try:
+
+        def run():
+            result = None
             for ev in gen_stream:
                 typ = ev.get("type")
                 if typ == "delta":
@@ -2641,33 +2573,12 @@ class NeutrinoHandler(BaseHTTPRequestHandler):
                 raise RuntimeError("generation produced no result")
             self._record_result(result)
             usage = result.usage()
-            final_chunk = {
-                "id": cid, "object": "chat.completion.chunk", "created": created,
-                "model": MODEL_ID,
-                "choices": [{"index": 0, "delta": {}, "finish_reason": result.finish_reason}],
-            }
-            if not self._sse_send(final_chunk):
-                return
-            if parsed.get("include_usage"):
-                if not self._sse_send({
-                    "id": cid, "object": "chat.completion.chunk", "created": created,
-                    "model": MODEL_ID, "choices": [], "usage": usage,
-                }):
-                    return
-            self._sse_done()
-        except GenerationCancelled:
-            self._extra["cancelled"] = True
-            self.server.metrics.record_cancel()
-            self._cancel_event.set()
-        except Exception as e:
-            if not self._client_gone:
-                self.server.metrics.record_error("generation_failed")
-                self._extra["error_code"] = "generation_failed"
-                self._sse_send({"error": {
-                    "message": f"generation failed: {e}", "type": "server_error",
-                    "param": None, "code": "generation_failed",
-                }})
-                self._sse_done()
+            self._sse_finish(cid, created, "chat.completion.chunk",
+                             {"index": 0, "delta": {},
+                              "finish_reason": result.finish_reason},
+                             usage, parsed.get("include_usage"))
+
+        self._stream_guard(run)
 
     # ---- /v1/completions ------------------------------------------------------
     @staticmethod
@@ -2696,17 +2607,14 @@ class NeutrinoHandler(BaseHTTPRequestHandler):
         self._extra["stream"] = parsed["stream"]
         cid = "cmpl-" + uuid.uuid4().hex[:24]
         created = int(time.time())
-        self._acquire_generation()
-        srv.register_cancel(self._cancel_event)
-        monitor_stop = self._start_disconnect_monitor()
-        gen_stream = None
-        try:
+        with self._generation_session() as streams:
             gen_stream = srv.gen.generate_stream(
                 [], reasoning_effort="none", enable_thinking=False,
                 max_tokens=parsed["max_tokens"], temperature=parsed["temperature"],
                 top_p=parsed["top_p"], seed=parsed["seed"],
                 prompt_override=(ids, parsed["prompt"]), stop=parsed["stop"],
                 cancel=self._cancel_checker(), raw_events=True)
+            streams.append(gen_stream)
             if parsed["stream"]:
                 self._stream_completions(gen_stream, parsed, cid, created)
                 return
@@ -2724,15 +2632,6 @@ class NeutrinoHandler(BaseHTTPRequestHandler):
                              "finish_reason": finish_reason}],
                 "usage": result.usage(),
             })
-        finally:
-            if gen_stream is not None:
-                try:
-                    gen_stream.close()
-                except Exception:
-                    pass
-            monitor_stop.set()
-            srv.unregister_cancel(self._cancel_event)
-            self._release_generation()
 
     def _stream_completions(self, gen_stream, parsed: dict, cid: str, created: int):
         self._start_sse()
@@ -2750,8 +2649,9 @@ class NeutrinoHandler(BaseHTTPRequestHandler):
                              "finish_reason": None}],
             })
 
-        result = None
-        try:
+        def run():
+            nonlocal stopped_by_user
+            result = None
             for ev in gen_stream:
                 typ = ev.get("type")
                 if typ == "raw_delta":
@@ -2773,34 +2673,12 @@ class NeutrinoHandler(BaseHTTPRequestHandler):
             self._record_result(result)
             finish_reason = "stop" if stopped_by_user else result.finish_reason
             usage = result.usage()
-            final_chunk = {
-                "id": cid, "object": "text_completion", "created": created,
-                "model": MODEL_ID,
-                "choices": [{"index": 0, "text": "", "logprobs": None,
-                             "finish_reason": finish_reason}],
-            }
-            if not self._sse_send(final_chunk):
-                return
-            if parsed.get("include_usage"):
-                if not self._sse_send({
-                    "id": cid, "object": "text_completion", "created": created,
-                    "model": MODEL_ID, "choices": [], "usage": usage,
-                }):
-                    return
-            self._sse_done()
-        except GenerationCancelled:
-            self._extra["cancelled"] = True
-            self.server.metrics.record_cancel()
-            self._cancel_event.set()
-        except Exception as e:
-            if not self._client_gone:
-                self.server.metrics.record_error("generation_failed")
-                self._extra["error_code"] = "generation_failed"
-                self._sse_send({"error": {
-                    "message": f"generation failed: {e}", "type": "server_error",
-                    "param": None, "code": "generation_failed",
-                }})
-                self._sse_done()
+            self._sse_finish(cid, created, "text_completion",
+                             {"index": 0, "text": "", "logprobs": None,
+                              "finish_reason": finish_reason},
+                             usage, parsed.get("include_usage"))
+
+        self._stream_guard(run)
 
     # ---- /v1/responses (minimal, non-streaming) ------------------------------
     def _responses(self):
@@ -2814,11 +2692,7 @@ class NeutrinoHandler(BaseHTTPRequestHandler):
         self._extra["stream"] = False
         rid = "resp_" + uuid.uuid4().hex[:24]
         created = int(time.time())
-        self._acquire_generation()
-        srv.register_cancel(self._cancel_event)
-        monitor_stop = self._start_disconnect_monitor()
-        gen_stream = None
-        try:
+        with self._generation_session() as streams:
             gen_stream = srv.gen.generate_stream(
                 parsed["messages"], reasoning_effort=parsed["effort"],
                 enable_thinking=parsed["enable_thinking"],
@@ -2826,6 +2700,7 @@ class NeutrinoHandler(BaseHTTPRequestHandler):
                 top_p=parsed["top_p"], seed=parsed["seed"], tools=parsed["tools"],
                 thinking_budget=parsed["thinking_budget"], stop=parsed["stop"],
                 prompt_override=prompt_override, cancel=self._cancel_checker())
+            streams.append(gen_stream)
             result, stats = self._collect_stream_result(gen_stream)
             self._record_result(result, stats)
             output = []
@@ -2880,15 +2755,6 @@ class NeutrinoHandler(BaseHTTPRequestHandler):
             if result.reasoning_content:
                 body["reasoning_content"] = result.reasoning_content
             self._send_json(body)
-        finally:
-            if gen_stream is not None:
-                try:
-                    gen_stream.close()
-                except Exception:
-                    pass
-            monitor_stop.set()
-            srv.unregister_cancel(self._cancel_event)
-            self._release_generation()
 
 
 def make_server(gen: Generator, host: str, port: int, default_effort: Any = "medium",

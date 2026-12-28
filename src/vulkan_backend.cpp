@@ -923,20 +923,17 @@ struct VulkanBackend::Impl {
     LayerOff lo[24];
     GSpan sp_head_t1, sp_head_t2, sp_head_t3;
     uint32_t o_msg_query = 0, o_cb32 = 64, o_cb128 = 32896;
-    uint32_t o_partial = 0, o_bs = 0, o_msgs = 0, o_preloop = 0, o_hin = 0, o_hqkv = 0;
+    uint32_t o_partial = 0, o_bs = 0, o_msgs = 0, o_preloop = 0;
     uint32_t o_xnorm = 0, o_xrot = 0, o_qraw = 0, o_ograw = 0, o_relraw = 0, o_kraw = 0, o_vraw = 0;
     uint32_t o_qready = 0, o_relready = 0, o_relbias = 0, o_sink = 0, o_kout = 0, o_vout = 0;
     uint32_t o_parto = 0, o_partm = 0, o_partl = 0, o_ounrot = 0, o_omid = 0, o_orot = 0, o_oraw = 0;
-    uint32_t o_hmlp = 0, o_mgtmp = 0, o_mlpxnorm = 0, o_mlpxrot = 0, o_router_scores = 0;
+    uint32_t o_hmlp = 0, o_mlpxnorm = 0, o_mlpxrot = 0, o_router_scores = 0;
     uint32_t o_topidx = 0, o_topw = 0, o_z = 0, o_uq = 0, o_uo = 0;
     uint32_t o_gu = 0, o_dnrot = 0, o_dnout = 0, o_headraw = 0;
     uint32_t o_head_final_norm = 0, o_head_final_query = 0, o_head_sg = 0, o_head_Q = 0;
     uint32_t o_head_t1_sc = 0, o_head_t2_sc = 0, o_head_t3_al = 0, o_head_t0w = 0;
     double last_ms = 0.0;
-    bool nobar = false;
     bool hold_barrier = false;
-    const int bench_skip = 0;
-    const int bench_f = 0;
     bool compress_kv = true;
 
     static uint32_t slot_to_phys(uint32_t slot) {
@@ -998,10 +995,6 @@ struct VulkanBackend::Impl {
     }
 
     void barrier() { issue_barrier(); }
-
-    void disp_set(int pipe, int set_idx, const void* pc, uint32_t pcs, uint32_t gx, uint32_t gy = 1) {
-      disp(pipe, set_idx, pc, pcs, gx, gy);
-    }
 
     // Dispatch using the descriptor set whose weight chunk equals c.
     void disp_chunk(int pipe, GSpan sp, const void* pc, uint32_t pcs, uint32_t gx, uint32_t gy = 1) {
@@ -1233,8 +1226,6 @@ struct VulkanBackend::Impl {
       o_bs = alloc_bytes(4u * 2304u * 4u);
       o_msgs = alloc_bytes(48u * 2304u * 4u);
       o_preloop = alloc_bytes(2304u * 4u);
-      o_hin = alloc_bytes(3u * 2304u * 4u);
-      o_hqkv = alloc_bytes(3u * 2304u * 4u);
       o_xnorm = alloc_bytes(3u * 2304u * 4u);
       o_xrot = alloc_bytes(3u * 2304u * 4u);
       o_qraw = alloc_bytes(3072u * 4u);
@@ -1256,7 +1247,6 @@ struct VulkanBackend::Impl {
       o_orot = alloc_bytes(3072u * 4u);
       o_oraw = alloc_bytes(2304u * 4u);
       o_hmlp = alloc_bytes(2304u * 4u);
-      o_mgtmp = alloc_bytes(2304u * 4u);
       o_mlpxnorm = alloc_bytes(2304u * 4u);
       o_mlpxrot = alloc_bytes(2304u * 4u);
       o_router_scores = alloc_bytes(256u * 4u);
@@ -1455,13 +1445,13 @@ struct VulkanBackend::Impl {
       const bool boundary = (phys % 6u) == 0u;
 
       // 1. Fused attention input: block-attn residual (+ message gate) + RMSNorm + R51.
-      if (!(bench_skip & 1)) {
+      {
         GPC_BlockMgRot p{};
         p.bs_off = o_bs; p.partial_off = o_partial; p.query_off = q.attn_in_query;
         p.base_row = 0;
         p.n_rows = (phys == 0) ? 0u : nb;
         p.is_phys0 = (phys == 0) ? 1u : 0u;
-        p.has_mg = (has_mg && !(bench_f & 32768)) ? 1u : 0u;
+        p.has_mg = has_mg ? 1u : 0u;
         p.msg_base_off = o_msgs + (msg_idx * 4u) * dimb;
         p.mg_down0 = q.mg_down[0]; p.mg_down1 = q.mg_down[1]; p.mg_down2 = q.mg_down[2];
         p.mg_forget0 = q.mg_forget[0]; p.mg_forget1 = q.mg_forget[1]; p.mg_forget2 = q.mg_forget[2];
@@ -1472,37 +1462,33 @@ struct VulkanBackend::Impl {
         p.xnorm_off = o_xnorm; p.xrot_off = o_xrot;
         bool par = !has_mg;
         p.flags = (local ? 1u : 0u) | (par ? 16u : 0u);
-        if (bench_f & 512) p.flags &= ~16u;
         p.eps = eps;
         uint32_t grid = (local && !has_mg) ? 1u : 3u;
         if (phys == 0) grid = 1u;
-        bool py = par && !(bench_f & 512);
-        disp(GP_BLOCKMGROT, 0, &p, sizeof(p), grid, py ? 9u : 1u);
+        disp(GP_BLOCKMGROT, 0, &p, sizeof(p), grid, par ? 9u : 1u);
       }
       const bool shared_q = local && !has_mg;
 
       // 2. EoRA q projection + attention projections (independent, single barrier).
       hold_barrier = true;
-      if ((bench_skip & 2) == 0 && is_loop) {
+      if (is_loop) {
         GPC_LoraB plb{q.q_eora_B, o_xnorm, o_uq, 32u, 2304u, 0u};
         disp(GP_LORA, 0, &plb, sizeof(plb), 32);
       }
       const uint32_t x0 = o_xrot;
       const uint32_t x1 = shared_q ? o_xrot : o_xrot + dimb;
       const uint32_t x2 = shared_q ? o_xrot : o_xrot + 2u * dimb;
-      if (!(bench_skip & 2)) {
       matvec(GP_MAT4, q.sp_q, q.q_sc, x0, o_qraw, 3072u, dim);
       matvec(GP_MAT4, q.sp_og, q.og_sc, x0, o_ograw, 3072u, dim);
       matvec(GP_MAT4, q.sp_rel, q.rel_sc, x0, o_relraw, 384u, dim);
       const uint32_t kpipe = w_kv_nf5(phys) ? GP_MAT5 : GP_MAT4;
       matvec(kpipe, q.sp_k, q.k_sc, x1, o_kraw, 1024u, dim);
       matvec(kpipe, q.sp_v, q.v_sc, x2, o_vraw, 1024u, dim);
-      }
       hold_barrier = false;
       barrier();
 
       // 3. Fused attention prep (Q/rel/sink + EoRA q add + rel_bias + KV sconv/store).
-      if (!(bench_skip & 4)) {
+      {
         GPC_AttnPrep pp{};
         pp.q_raw_off = o_qraw; pp.rel_raw_off = o_relraw; pp.qscale_off = q.q_norm_scale;
         pp.rscale_off = q.rel_norm_scale; pp.sinkw_off = q.sink_proj; pp.xnorm_off = o_xnorm;
@@ -1524,13 +1510,13 @@ struct VulkanBackend::Impl {
       // 4. Attention chunk + merge.
       const uint32_t tokens = local ? std::min(pos + 1u, 1024u) : (pos + 1u);
       const uint32_t nchunks = (tokens + 127u) / 128u;
-      if (!(bench_skip & 8)) {
+      {
         GPC_AttnChunk pa{o_qready, o_relbias, o_parto, o_partm, o_partl,
                          pkv_half[slot], pcap[slot], pos, max_chunks, local ? 1u : 0u,
                          (!local && compress_kv) ? 1u : 0u};
         disp(GP_ATTNCHUNK, 0, &pa, sizeof(pa), 24, nchunks);
       }
-      if (!(bench_skip & 8)) {
+      {
         GPC_AttnMerge pm{o_parto, o_partm, o_partl, o_sink, o_ograw, q.sg_o_in,
                          o_ounrot, o_omid, max_chunks, nchunks,
                          (!local && compress_kv) ? 1u : 0u};
@@ -1538,11 +1524,11 @@ struct VulkanBackend::Impl {
       }
       // 5. EoRA o projection (loraB) + o_h8q3 (independent, single barrier).
       hold_barrier = true;
-      if ((bench_skip & 16) == 0 && is_loop) {
+      if (is_loop) {
         GPC_LoraB plo{q.o_eora_B, o_ounrot, o_uo, 32u, 3072u, 1u};
         disp(GP_LORA, 0, &plo, sizeof(plo), 32);
       }
-      if (!(bench_skip & 16)) {
+      {
         GPC_OH8Q3 po{o_omid, q.Q_o_in, o_orot};
         disp(GP_OH8Q3, 0, &po, sizeof(po), 1);
       }
@@ -1550,7 +1536,7 @@ struct VulkanBackend::Impl {
       barrier();
 
       // 6. Fused o projection + EoRA + post-attention sconv + residual/boundary.
-      if (!(bench_skip & 32)) {
+      {
         GPC_OprojFused po{q.sp_o.off, q.o_sc, o_orot, q.o_eora_A, o_uo, q.post_attn_sconv_w,
                           pstate[slot] + 6144u, o_partial, o_bs,
                           boundary ? (phys / 6u) : 0xffffffffu, is_loop ? 1u : 0u, dim, 3072u};
@@ -1559,10 +1545,10 @@ struct VulkanBackend::Impl {
       }
 
       // 7. Fused MLP residual (+ message gate) + RMSNorm + R51 + router/top-8.
-      if (!(bench_skip & 64)) {
+      {
         GPC_BlockMgRot p{};
         p.bs_off = o_bs; p.partial_off = o_partial; p.query_off = q.mlp_in_query;
-        p.base_row = 0; p.n_rows = nb; p.is_phys0 = 0; p.has_mg = (has_mg && !(bench_f & 32768)) ? 1u : 0u;
+        p.base_row = 0; p.n_rows = nb; p.is_phys0 = 0; p.has_mg = has_mg ? 1u : 0u;
         p.msg_base_off = o_msgs + (msg_idx * 4u + 3u) * dimb;
         p.mg_down0 = q.mg_down[3]; p.mg_down1 = q.mg_down[3]; p.mg_down2 = q.mg_down[3];
         p.mg_forget0 = q.mg_forget[3]; p.mg_forget1 = q.mg_forget[3]; p.mg_forget2 = q.mg_forget[3];
@@ -1583,34 +1569,20 @@ struct VulkanBackend::Impl {
           GPC_Top8 pt{o_router_scores, o_topidx, o_topw};
           disp(GP_TOP8, 0, &pt, sizeof(pt), 1);
         }
-        if (bench_f & 1024) {
-          GPC_Router pr{q.router_w, o_mlpxnorm, o_router_scores, q.router_bias, phys};
-          disp(GP_ROUTER, 0, &pr, sizeof(pr), 128);
-          GPC_Top8 pt{o_router_scores, o_topidx, o_topw};
-          disp(GP_TOP8, 0, &pt, sizeof(pt), 1);
-        }
       }
 
       // 8. MoE: GU -> SwiGLU+R51 -> DN -> reduce + sconv + residual.
-      if (!(bench_skip & 128)) {
-        if (!(bench_f & 8192)) {
-          GPC_HybMulti pg{q.sp_gu.off, o_mlpxrot, o_gu, 2304u, 2304u, q.moe_meta, o_topidx,
-                          0u, 0u, q.moe_gu_al, 8u, 0u};
-          disp_chunk(GP_HYB, q.sp_gu, &pg, sizeof(pg), 8u * 18u * 4u);
-        }
-        if (!(bench_f & 2048)) {
-          GPC_Swiglu psw{o_gu, q.sg_dn, q.Q_dn, o_dnrot};
-          disp(GP_SWIGLU, 0, &psw, sizeof(psw), 9, 8);
-        }
-        if (!(bench_f & 16384)) {
-          GPC_HybMulti pd{q.sp_dn.off, o_dnrot, o_dnout, 2304u, 1152u, q.moe_meta, o_topidx,
-                          1152u * 4u, 1u, q.moe_dn_al, 8u, 0u};
-          disp_chunk(GP_HYB, q.sp_dn, &pd, sizeof(pd), 8u * 18u * 2u);
-        }
-        if (!(bench_f & 4096)) {
-          GPC_Reduce prd{o_dnout, o_topw, q.post_mlp_sconv_w, pstate[slot] + 13056u, o_partial, dim};
-          disp(GP_REDUCE, 0, &prd, sizeof(prd), 9);
-        }
+      {
+        GPC_HybMulti pg{q.sp_gu.off, o_mlpxrot, o_gu, 2304u, 2304u, q.moe_meta, o_topidx,
+                        0u, 0u, q.moe_gu_al, 8u, 0u};
+        disp_chunk(GP_HYB, q.sp_gu, &pg, sizeof(pg), 8u * 18u * 4u);
+        GPC_Swiglu psw{o_gu, q.sg_dn, q.Q_dn, o_dnrot};
+        disp(GP_SWIGLU, 0, &psw, sizeof(psw), 9, 8);
+        GPC_HybMulti pd{q.sp_dn.off, o_dnrot, o_dnout, 2304u, 1152u, q.moe_meta, o_topidx,
+                        1152u * 4u, 1u, q.moe_dn_al, 8u, 0u};
+        disp_chunk(GP_HYB, q.sp_dn, &pd, sizeof(pd), 8u * 18u * 2u);
+        GPC_Reduce prd{o_dnout, o_topw, q.post_mlp_sconv_w, pstate[slot] + 13056u, o_partial, dim};
+        disp(GP_REDUCE, 0, &prd, sizeof(prd), 9);
       }
     }
 
