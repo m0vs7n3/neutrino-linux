@@ -31,7 +31,7 @@
 | Hand-written LOC incl. scanner (72 files, final tree) | 17,710 LOC | 17,690 LOC (0.11% saved — gap 2,636 LOC) |
 | Source files | 68 | 71 |
 | README lines | 768 lines | 215 lines |
-| All Markdown lines | 3,534 lines | 2,676 lines |
+| All Markdown lines | 3,534 lines | 2,678 lines |
 | Duplicate function groups / raw repeated-body lines | 6 / 27 | 3 / 9 |
 | Repeated 5-line windows / upper duplicate lines | 104 / 1,650 | 46 / 550 |
 | Dead private symbols | 0 | 0 |
