@@ -266,6 +266,12 @@ def statuses(data: bytes) -> list[int]:
     return [int(x) for x in re.findall(rb"HTTP/1\.1 (\d{3})", data)]
 
 
+def raw_json(out: bytes):
+    with contextlib.suppress(Exception):
+        return json.loads(out.split(b"\r\n\r\n", 1)[1].decode("utf-8"))
+    return None
+
+
 def http_request(port: int, method: str, path: str, obj=None, raw: bytes | None = None,
                  headers: dict | None = None, timeout: float = 10.0,
                  encode_chunked: bool = False, host: str | None = None):

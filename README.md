@@ -158,7 +158,7 @@ decode, 131K KV/RSS and 8K needle are **MET**; speculative decoding and exact
 .venv/bin/python tests/test_fuzz.py
 .venv/bin/python tests/test_security.py
 .venv/bin/python tests/test_harness.py --json build/test-report.json
-./scripts/deep_test.sh                                  # 394 offline checks
+./scripts/deep_test.sh                                  # 391 offline checks
 NEUTRINO_SKIP_SLOW=1 .venv/bin/python tests/test_server.py
 
 # Real weights / GPU (serialize; one model process at a time):

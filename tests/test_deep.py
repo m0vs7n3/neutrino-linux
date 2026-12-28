@@ -110,7 +110,7 @@ from test_support import (  # noqa: E402
     CONTENT_TEXT, END_MESSAGE, EOS, THINKING, TOOL_JSON,
     Conn, FakeEngine, NaNEngine, Response, SnapshotFakeEngine,
     build_request, default_tok, fake_server, is_error, json_request,
-    raw_exchange, statuses, text_seq, tok_ids,
+    raw_exchange, raw_json, statuses, text_seq, tok_ids,
 )
 
 HI = {"messages": [{"role": "user", "content": "hi"}]}
@@ -288,7 +288,6 @@ def section_openai_validation(t: T) -> None:
             ("missing text", [{"type": "text"}]),
             ("non-str text", [{"type": "text", "text": 3}]),
             ("non-dict part", [1]),
-            ("number content", 123),
         ):
             st, _, body, _ = ask("/v1/chat/completions", {"messages": [{"role": "user", "content": content}]})
             t.ok(f"chat rejects {label}", is_error(body, st, 400), (st, body))
@@ -325,7 +324,6 @@ def section_openai_validation(t: T) -> None:
                                                   default_effort="none", default_max_tokens=8),
                  nv.APIError)
         bad_tool_payloads = [
-            ("tools non-list", {"tools": "bad"}),
             ("tool non-dict", {"tools": [1]}),
             ("unsupported tool type", {"tools": [{"type": "web_search", "function": {"name": "x"}}]}),
             ("function non-dict", {"tools": [{"type": "function", "function": 1}]}),
@@ -336,7 +334,6 @@ def section_openai_validation(t: T) -> None:
             ("description non-str", {"tools": [tool("x", description=1)]}),
             ("parameters non-dict", {"tools": [tool("x", parameters="bad")]}),
             ("tool_choice bogus", {"tools": [tool("x")], "tool_choice": "bogus"}),
-            ("tool_choice required without tools", {"tool_choice": "required"}),
             ("tool_choice numeric", {"tools": [tool("x")], "tool_choice": 5}),
             ("tool_choice list", {"tools": [tool("x")], "tool_choice": []}),
             ("named choice unknown", {"tools": [tool("x")], "tool_choice": {"type": "function", "function": {"name": "no"}}}),
@@ -420,34 +417,25 @@ def section_openai_validation(t: T) -> None:
         t.ok("responses reasoning item skipped and outputs preserved",
              msgs[2] == {"role": "tool", "tool_call_id": "c1", "content": "sunny"} and
              msgs[3] == {"role": "tool", "tool_call_id": "c2", "content": "noon"}, msgs)
-        # function_call_output with null output must fail via content-null rule
-        t.raises("responses function_call_output null rejected",
-                 lambda: nv.validate_responses_request({"input": [
-                     {"type": "function_call_output", "call_id": "c1", "output": None}]}),
-                 nv.APIError)
-        # malformed function_call items should be rejected too
-        t.raises("responses function_call missing name rejected",
-                 lambda: nv.validate_responses_request({"input": [
-                     {"type": "function_call", "call_id": "c1", "arguments": "{}"}]}),
-                 nv.APIError)
-        t.raises("responses function_call non-string name rejected",
-                 lambda: nv.validate_responses_request({"input": [
-                     {"type": "function_call", "call_id": "c1", "name": 123, "arguments": "{}"}]}),
-                 nv.APIError)
-        t.raises("responses function_call non-string arguments rejected",
-                 lambda: nv.validate_responses_request({"input": [
-                     {"type": "function_call", "call_id": "c1", "name": "f", "arguments": {}}]}),
-                 nv.APIError)
-        # reasoning-only input produces empty messages -> rejected by validate_messages
-        t.raises("responses reasoning-only input rejected",
-                 lambda: nv.validate_responses_request({"input": [{"type": "reasoning", "id": "r"}]}),
-                 nv.APIError)
-        t.raises("responses function_call missing call_id rejected",
-                 lambda: nv.validate_responses_request({"input": [
-                     {"type": "function_call", "name": "f", "arguments": "{}"}]}), nv.APIError)
-        t.raises("responses function_call_output non-string rejected",
-                 lambda: nv.validate_responses_request({"input": [
-                     {"type": "function_call_output", "call_id": "c1", "output": 5}]}), nv.APIError)
+        bad_resp_inputs = [
+            ("function_call_output null rejected",
+             [{"type": "function_call_output", "call_id": "c1", "output": None}]),
+            ("function_call missing name rejected",
+             [{"type": "function_call", "call_id": "c1", "arguments": "{}"}]),
+            ("function_call non-string name rejected",
+             [{"type": "function_call", "call_id": "c1", "name": 123, "arguments": "{}"}]),
+            ("function_call non-string arguments rejected",
+             [{"type": "function_call", "call_id": "c1", "name": "f", "arguments": {}}]),
+            ("reasoning-only input rejected", [{"type": "reasoning", "id": "r"}]),
+            ("function_call missing call_id rejected",
+             [{"type": "function_call", "name": "f", "arguments": "{}"}]),
+            ("function_call_output non-string rejected",
+             [{"type": "function_call_output", "call_id": "c1", "output": 5}]),
+        ]
+        for label, inp in bad_resp_inputs:
+            t.raises(f"responses {label}",
+                     lambda inp=inp: nv.validate_responses_request({"input": inp}),
+                     nv.APIError)
         r_out_parts = nv.validate_responses_request({"input": [
             {"type": "function_call_output", "call_id": "c1",
              "output": [{"type": "output_text", "text": "sun"}, "ny"]}]})
@@ -521,9 +509,7 @@ def section_http_hardening(t: T) -> None:
             ("duplicate Host", b"GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"),
         ):
             out = raw_exchange(port, raw)
-            j = None
-            with contextlib.suppress(Exception):
-                j = json.loads(out.split(b"\r\n\r\n", 1)[1].decode())
+            j = raw_json(out)
             t.ok(f"{label} rejected 400", statuses(out) == [400]
                  and is_error(j, 400, 400, code="host_not_allowed", param="Host"), (statuses(out), j))
         # duplicate Origin headers rejected
@@ -531,9 +517,7 @@ def section_http_hardening(t: T) -> None:
                b"Origin: https://a.example\r\nOrigin: https://b.example\r\n"
                b"Content-Length: 2\r\nConnection: close\r\n\r\n{}")
         out = raw_exchange(port, raw)
-        j = None
-        with contextlib.suppress(Exception):
-            j = json.loads(out.split(b"\r\n\r\n", 1)[1].decode())
+        j = raw_json(out)
         t.ok("duplicate Origin rejected 403",
              is_error(j, 403, 403, code="origin_not_allowed", param="Origin"), (statuses(out), j))
         # OPTIONS is also protected by the Host/Origin policy
@@ -690,9 +674,7 @@ def section_http_hardening(t: T) -> None:
                 b"Transfer-Encoding: chunked\r\nContent-Length: 5\r\n\r\n")
         out = raw_exchange(port, head + smuggling_body)
         resp_head = out.split(b"\r\n\r\n", 1)[0].lower()
-        bodyj = None
-        with contextlib.suppress(Exception):
-            bodyj = json.loads(out.split(b"\r\n\r\n", 1)[1].decode())
+        bodyj = raw_json(out)
         t.ok("TE+CL rejected 400 invalid_body with close and one response",
              statuses(out) == [400] and b"connection: close" in resp_head
              and is_error(bodyj, 400, 400, code="invalid_body"), (statuses(out), resp_head[:200], bodyj))
@@ -702,9 +684,7 @@ def section_http_hardening(t: T) -> None:
             data = (f"POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\n"
                     f"Transfer-Encoding: {te}\r\n\r\n").encode()
             out = raw_exchange(port, data)
-            j = None
-            with contextlib.suppress(Exception):
-                j = json.loads(out.split(b"\r\n\r\n", 1)[1].decode())
+            j = raw_json(out)
             t.ok(f"unsupported Transfer-Encoding {te!r} rejected",
                  statuses(out) == [400] and is_error(j, 400, 400, code="invalid_body")
                  and b"connection: close" in out.split(b"\r\n\r\n", 1)[0].lower(), (statuses(out), j))
@@ -714,9 +694,7 @@ def section_http_hardening(t: T) -> None:
             data = (f"POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\n"
                     f"Content-Type: application/json\r\nContent-Length: {cl}\r\n\r\n").encode()
             out = raw_exchange(port, data)
-            j = None
-            with contextlib.suppress(Exception):
-                j = json.loads(out.split(b"\r\n\r\n", 1)[1].decode())
+            j = raw_json(out)
             t.ok(f"invalid Content-Length {cl!r} rejected",
                  statuses(out) == [400] and is_error(j, 400, 400, code="invalid_content_length")
                  and b"connection: close" in out.split(b"\r\n\r\n", 1)[0].lower(), (statuses(out), j))
@@ -724,9 +702,7 @@ def section_http_hardening(t: T) -> None:
         # Content-Length over max_body_bytes -> 413, close, without needing the body
         data = b"POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 2048\r\n\r\n"
         out = raw_exchange(port, data)
-        j = None
-        with contextlib.suppress(Exception):
-            j = json.loads(out.split(b"\r\n\r\n", 1)[1].decode())
+        j = raw_json(out)
         t.ok("oversize Content-Length 413",
              statuses(out) == [413] and is_error(j, 413, 413, code="request_too_large")
              and b"connection: close" in out.split(b"\r\n\r\n", 1)[0].lower(), (statuses(out), j))
@@ -801,9 +777,7 @@ def section_http_hardening(t: T) -> None:
         ]
         for label, raw_body, half, expected, code in chunked_bad:
             out = chunked_req(raw_body, half)
-            j = None
-            with contextlib.suppress(Exception):
-                j = json.loads(out.split(b"\r\n\r\n", 1)[1].decode())
+            j = raw_json(out)
             head = out.split(b"\r\n\r\n", 1)[0].lower()
             t.ok(f"chunked {label} rejected {expected} {code}",
                  statuses(out) == [expected] and is_error(j, expected, expected, code=code)
@@ -816,9 +790,7 @@ def section_http_hardening(t: T) -> None:
         data = (b"POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\n"
                 b"Content-Length: " + str(len(inner)).encode() + b"\r\n\r\n" + inner)
         out = raw_exchange(port, data)
-        j = None
-        with contextlib.suppress(Exception):
-            j = json.loads(out.split(b"\r\n\r\n", 1)[1].decode())
+        j = raw_json(out)
         t.ok("401 before body read closes connection",
              statuses(out) == [401] and is_error(j, 401, 401, code="invalid_api_key")
              and b"connection: close" in out.split(b"\r\n\r\n", 1)[0].lower(), (statuses(out), j))

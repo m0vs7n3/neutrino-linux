@@ -562,7 +562,7 @@ $ ./scripts/verify_all.sh
 test_kernels: nf4 maxdiff 5.96e-07, nf5 3.58e-07, nf3 5.96e-07; hyb/kv checks pass
 test_frontend / test_fuzz / test_security: pass
 tests/test_harness.py: 6 passed, 0 failed, 3 skipped (fast suites)
-scripts/deep_test.sh: 394 passed, 0 failed (validation, HTTP hardening, prompt
+scripts/deep_test.sh: 391 passed, 0 failed (validation, HTTP hardening, prompt
   cache incl. snapshot, fake-weights loader incl. new malformed variants,
   shader/source sanity)
 tests/test_server.py (fast): 16 tests OK, 2 slow tests skipped

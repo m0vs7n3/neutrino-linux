@@ -1159,6 +1159,24 @@ def _validate_model_field(req: dict) -> None:
             raise APIError(400, "model must be a non-empty string", param="model")
 
 
+def _validate_stream(req: dict) -> bool:
+    stream = req.get("stream", False)
+    if not isinstance(stream, bool):
+        raise APIError(400, "stream must be a boolean", param="stream")
+    return stream
+
+
+def _validate_optional_bool(req: dict, name: str) -> None:
+    if name in req and req[name] is not None and not isinstance(req[name], bool):
+        raise APIError(400, f"{name} must be a boolean", param=name)
+
+
+def _validate_n(req: dict) -> None:
+    if "n" in req and req["n"] is not None:
+        if not _is_int_value(req["n"]) or req["n"] != 1:
+            raise APIError(400, "only n=1 is supported", param="n")
+
+
 def validate_tools(tools: Any, tool_choice: Any) -> tuple[Optional[list], Optional[Any]]:
     tool_names: set[str] = set()
     if tools is not None:
@@ -1275,13 +1293,9 @@ def validate_chat_request(req: dict, *, default_effort: Any = "medium",
         thinking_budget = int(thinking_budget)
     tools, tool_choice = validate_tools(req.get("tools"), req.get("tool_choice"))
     stop = validate_stop(req.get("stop"))
-    stream = req.get("stream", False)
-    if not isinstance(stream, bool):
-        raise APIError(400, "stream must be a boolean", param="stream")
+    stream = _validate_stream(req)
     include_usage = _validate_stream_options(req)
-    if "n" in req and req["n"] is not None:
-        if not _is_int_value(req["n"]) or req["n"] != 1:
-            raise APIError(400, "only n=1 is supported", param="n")
+    _validate_n(req)
     for pen in ("presence_penalty", "frequency_penalty"):
         if pen in req and req[pen] is not None:
             if not _is_number_value(req[pen]):
@@ -1293,9 +1307,7 @@ def validate_chat_request(req: dict, *, default_effort: Any = "medium",
         raise APIError(400, "logit_bias is not supported", param="logit_bias", code="unsupported_parameter")
     if req.get("top_logprobs") not in (None, 0):
         raise APIError(400, "top_logprobs is not supported", param="top_logprobs", code="unsupported_parameter")
-    if "parallel_tool_calls" in req and req["parallel_tool_calls"] is not None:
-        if not isinstance(req["parallel_tool_calls"], bool):
-            raise APIError(400, "parallel_tool_calls must be a boolean", param="parallel_tool_calls")
+    _validate_optional_bool(req, "parallel_tool_calls")
     if "logprobs" in req and req["logprobs"] not in (None, False, 0):
         raise APIError(400, "logprobs is not supported", param="logprobs", code="unsupported_parameter")
     return {
@@ -1333,16 +1345,12 @@ def validate_completions_request(req: dict, *, default_max_tokens: int = 16,
         raise APIError(400, "echo is not supported", param="echo")
     if req.get("suffix") is not None:
         raise APIError(400, "suffix is not supported", param="suffix")
-    if "n" in req and req["n"] is not None:
-        if not _is_int_value(req["n"]) or req["n"] != 1:
-            raise APIError(400, "only n=1 is supported", param="n")
+    _validate_n(req)
     max_tokens = _validate_max_tokens(req, default_max_tokens, max_tokens_ceiling)
     temp, top_p = _validate_sampling(req)
     seed = validate_seed(req.get("seed"))
     stop = validate_stop(req.get("stop"))
-    stream = req.get("stream", False)
-    if not isinstance(stream, bool):
-        raise APIError(400, "stream must be a boolean", param="stream")
+    stream = _validate_stream(req)
     include_usage = _validate_stream_options(req)
     return {
         "prompt": prompt,
@@ -1362,9 +1370,7 @@ def validate_responses_request(req: dict, *, default_effort: Any = "medium",
     if not isinstance(req, dict):
         raise APIError(400, "request body must be a JSON object")
     _validate_model_field(req)
-    stream = req.get("stream", False)
-    if not isinstance(stream, bool):
-        raise APIError(400, "stream must be a boolean", param="stream")
+    stream = _validate_stream(req)
     if stream:
         raise APIError(501, "streaming is not implemented for /v1/responses; use /v1/chat/completions for SSE",
                        type_="not_implemented_error", code="not_implemented")
@@ -1379,9 +1385,7 @@ def validate_responses_request(req: dict, *, default_effort: Any = "medium",
         raise APIError(400, "store is not supported", param="store", code="unsupported_parameter")
     if req.get("truncation") not in (None, "disabled"):
         raise APIError(400, "truncation is not supported", param="truncation", code="unsupported_parameter")
-    if "parallel_tool_calls" in req and req["parallel_tool_calls"] is not None:
-        if not isinstance(req["parallel_tool_calls"], bool):
-            raise APIError(400, "parallel_tool_calls must be a boolean", param="parallel_tool_calls")
+    _validate_optional_bool(req, "parallel_tool_calls")
     text_cfg = req.get("text")
     if text_cfg is not None:
         if not isinstance(text_cfg, dict):
@@ -1882,6 +1886,20 @@ class NeutrinoHandler(BaseHTTPRequestHandler):
             {"error": {"message": e.message, "type": e.type, "param": e.param, "code": e.code}},
             e.status, e.headers)
 
+    def _respond_or_close(self, e: APIError) -> None:
+        if not self._headers_started:
+            try:
+                self._send_api_error(e)
+            except Exception:
+                self.close_connection = True
+        else:
+            self.close_connection = True
+
+    def _shutdown_if_failed(self) -> None:
+        if self.server.gen.failed and not self.server.shutdown_event.is_set():
+            self.server.initiate_shutdown()
+            threading.Thread(target=self.server.shutdown, daemon=True).start()
+
     def _start_sse(self):
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
@@ -1952,41 +1970,21 @@ class NeutrinoHandler(BaseHTTPRequestHandler):
         try:
             self._route(method)
         except APIError as e:
-            if not self._headers_started:
-                try:
-                    self._send_api_error(e)
-                except Exception:
-                    self.close_connection = True
-            else:
-                self.close_connection = True
+            self._respond_or_close(e)
         except GenerationCancelled:
             self._extra["cancelled"] = True
             self.server.metrics.record_cancel()
-            if not self._headers_started:
-                try:
-                    self._send_api_error(APIError(
-                        503, "generation cancelled", "server_error", code="cancelled"))
-                except Exception:
-                    self.close_connection = True
-            else:
-                self.close_connection = True
+            self._respond_or_close(APIError(
+                503, "generation cancelled", "server_error", code="cancelled"))
         except (BrokenPipeError, ConnectionResetError, TimeoutError):
             self.close_connection = True
         except Exception:
             traceback.print_exc(file=sys.stderr)
             self.server.metrics.record_error("internal_error")
             # Stop taking new work before the client can observe the 500.
-            if self.server.gen.failed and not self.server.shutdown_event.is_set():
-                self.server.initiate_shutdown()
-                threading.Thread(target=self.server.shutdown, daemon=True).start()
-            if not self._headers_started:
-                try:
-                    self._send_api_error(APIError(
-                        500, "internal server error", "server_error", code="internal_error"))
-                except Exception:
-                    self.close_connection = True
-            else:
-                self.close_connection = True
+            self._shutdown_if_failed()
+            self._respond_or_close(APIError(
+                500, "internal server error", "server_error", code="internal_error"))
         finally:
             status = self._status or (499 if self._client_gone else 500)
             try:
@@ -1994,9 +1992,7 @@ class NeutrinoHandler(BaseHTTPRequestHandler):
             except Exception:
                 pass
             self._log_request(method, status)
-            if self.server.gen.failed and not self.server.shutdown_event.is_set():
-                self.server.initiate_shutdown()
-                threading.Thread(target=self.server.shutdown, daemon=True).start()
+            self._shutdown_if_failed()
             with self.server.idle_lock:
                 if self.server.shutdown_event.is_set() or self.close_connection:
                     self.close_connection = True
@@ -2211,35 +2207,33 @@ class NeutrinoHandler(BaseHTTPRequestHandler):
     def _read_whole_body(self) -> bytes:
         max_bytes = self.server.max_body_bytes
         deadline = self._body_deadline()
+
+        def fail(msg: str, status: int = 400, code: str = "invalid_body", close: bool = True):
+            if close:
+                self.close_connection = True
+            raise APIError(status, msg, code=code)
+
         te_list = self.headers.get_all("Transfer-Encoding") or []
         cl_list = self.headers.get_all("Content-Length") or []
         if len(te_list) > 1 or len(cl_list) > 1 or any("," in v for v in cl_list):
-            self.close_connection = True
-            raise APIError(400, "duplicate Content-Length/Transfer-Encoding headers",
-                           code="invalid_body")
+            fail("duplicate Content-Length/Transfer-Encoding headers")
         te_raw = te_list[0] if te_list else None
         cl_raw = cl_list[0] if cl_list else None
         if te_raw is not None and cl_raw is not None:
-            self.close_connection = True
-            raise APIError(400, "Transfer-Encoding and Content-Length cannot both be set",
-                           code="invalid_body")
+            fail("Transfer-Encoding and Content-Length cannot both be set")
         if te_raw is not None:
             if te_raw.strip().lower() != "chunked":
-                self.close_connection = True
-                raise APIError(400, "unsupported Transfer-Encoding (only chunked is supported)",
-                               code="invalid_body")
+                fail("unsupported Transfer-Encoding (only chunked is supported)")
             data = bytearray()
             while True:
                 line = self._read_line_limited(1024, deadline)
                 if not line:
-                    raise APIError(400, "incomplete chunked request body", code="invalid_body")
+                    fail("incomplete chunked request body", close=False)
                 if not line.endswith(b"\r\n"):
-                    self.close_connection = True
-                    raise APIError(400, "malformed chunked request body", code="invalid_body")
+                    fail("malformed chunked request body")
                 size_s = line[:-2].split(b";", 1)[0].strip()
                 if not re.fullmatch(rb"[0-9A-Fa-f]{1,16}", size_s or b""):
-                    self.close_connection = True
-                    raise APIError(400, "invalid chunked request body", code="invalid_body")
+                    fail("invalid chunked request body")
                 size = int(size_s, 16)
                 if size == 0:
                     total_trailer = 0
@@ -2247,39 +2241,33 @@ class NeutrinoHandler(BaseHTTPRequestHandler):
                     while True:
                         trailer = self._read_line_limited(2048, deadline)
                         if not trailer:
-                            raise APIError(400, "incomplete chunked trailers", code="invalid_body")
+                            fail("incomplete chunked trailers", close=False)
                         total_trailer += len(trailer)
                         lines += 1
                         if total_trailer > 8192 or lines > 32:
-                            self.close_connection = True
-                            raise APIError(400, "chunked trailers too large", code="invalid_body")
+                            fail("chunked trailers too large")
                         if trailer in (b"\r\n", b"\n"):
                             break
                         if not trailer.endswith(b"\r\n"):
-                            self.close_connection = True
-                            raise APIError(400, "malformed chunked trailers", code="invalid_body")
+                            fail("malformed chunked trailers")
                     break
                 if len(data) + size > max_bytes:
-                    self.close_connection = True
-                    raise APIError(413, f"request body too large (limit {max_bytes} bytes)",
-                                   code="request_too_large")
+                    fail(f"request body too large (limit {max_bytes} bytes)",
+                         status=413, code="request_too_large")
                 data.extend(self._read_body_exact(size, deadline))
                 crlf = self._read_body_exact(2, deadline)
                 if crlf != b"\r\n":
-                    self.close_connection = True
-                    raise APIError(400, "malformed chunk terminator", code="invalid_body")
+                    fail("malformed chunk terminator")
             return bytes(data)
         if cl_raw is None:
             return b""
         cl_s = cl_raw.strip()
         if not re.fullmatch(r"[0-9]{1,12}", cl_s or ""):
-            self.close_connection = True
-            raise APIError(400, "invalid Content-Length", code="invalid_content_length")
+            fail("invalid Content-Length", code="invalid_content_length")
         n = int(cl_s)
         if n > max_bytes:
-            self.close_connection = True
-            raise APIError(413, f"request body too large: {n} > {max_bytes} bytes",
-                           code="request_too_large")
+            fail(f"request body too large: {n} > {max_bytes} bytes",
+                 status=413, code="request_too_large")
         if n == 0:
             return b""
         return self._read_body_exact(n, deadline)
@@ -2362,6 +2350,15 @@ class NeutrinoHandler(BaseHTTPRequestHandler):
         srv = self.server
         ev = self._cancel_event
         return lambda: ev.is_set() or srv.shutdown_event.is_set()
+
+    def _generate_chat_stream(self, srv, parsed: dict, prompt_override):
+        return srv.gen.generate_stream(
+            parsed["messages"], reasoning_effort=parsed["effort"],
+            enable_thinking=parsed["enable_thinking"],
+            max_tokens=parsed["max_tokens"], temperature=parsed["temperature"],
+            top_p=parsed["top_p"], seed=parsed["seed"], tools=parsed["tools"],
+            thinking_budget=parsed["thinking_budget"], stop=parsed["stop"],
+            prompt_override=prompt_override, cancel=self._cancel_checker())
 
     def _start_disconnect_monitor(self) -> threading.Event:
         """Detect a closed client socket while generation is running.
@@ -2494,13 +2491,7 @@ class NeutrinoHandler(BaseHTTPRequestHandler):
         cid = "chatcmpl-" + uuid.uuid4().hex[:24]
         created = int(time.time())
         with self._generation_session() as streams:
-            gen_stream = srv.gen.generate_stream(
-                parsed["messages"], reasoning_effort=parsed["effort"],
-                enable_thinking=parsed["enable_thinking"],
-                max_tokens=parsed["max_tokens"], temperature=parsed["temperature"],
-                top_p=parsed["top_p"], seed=parsed["seed"], tools=parsed["tools"],
-                thinking_budget=parsed["thinking_budget"], stop=parsed["stop"],
-                prompt_override=prompt_override, cancel=self._cancel_checker())
+            gen_stream = self._generate_chat_stream(srv, parsed, prompt_override)
             streams.append(gen_stream)
             if parsed["stream"]:
                 self._stream_chat_completions(gen_stream, parsed, cid, created)
@@ -2693,13 +2684,7 @@ class NeutrinoHandler(BaseHTTPRequestHandler):
         rid = "resp_" + uuid.uuid4().hex[:24]
         created = int(time.time())
         with self._generation_session() as streams:
-            gen_stream = srv.gen.generate_stream(
-                parsed["messages"], reasoning_effort=parsed["effort"],
-                enable_thinking=parsed["enable_thinking"],
-                max_tokens=parsed["max_tokens"], temperature=parsed["temperature"],
-                top_p=parsed["top_p"], seed=parsed["seed"], tools=parsed["tools"],
-                thinking_budget=parsed["thinking_budget"], stop=parsed["stop"],
-                prompt_override=prompt_override, cancel=self._cancel_checker())
+            gen_stream = self._generate_chat_stream(srv, parsed, prompt_override)
             streams.append(gen_stream)
             result, stats = self._collect_stream_result(gen_stream)
             self._record_result(result, stats)
