@@ -15,7 +15,7 @@ in this repository. No synthetic weights were used for the end-to-end results.
 
 ```text
 $ ls -l models/neutrino-2-mac.weights
--rw-r--r-- 1 johann johann 4841920896 ... models/neutrino-2-mac.weights
+-rw-r--r-- 1 user user 4841920896 ... models/neutrino-2-mac.weights
 $ sha256sum models/neutrino-2-mac.weights
 08112f22b4d24b6e71f2ea0b5f7dc01f086deab90045c36d524f78ea3a92e1e2
 $ python3 tools/inspect_weights.py models/neutrino-2-mac.weights
@@ -435,7 +435,7 @@ Vulkan stability researcher, QA harness engineer, docs editor) found and drove:
   install with dependency check, `--kv-mode {k4v2,fp16}` and
   `--max-request-threads` CLI flags.
 - Portability: CMake architecture flags for aarch64/x86_64, no hardcoded
-  `/home/johann` paths in scripts/tests/tools (except README clone example),
+  hardcoded developer home paths in scripts/tests/tools (except README clone example),
   added MIT LICENSE + NOTICE, CONTRIBUTING, CHANGELOG, Makefile, GitHub CI,
   download/bench/needle scripts.
 

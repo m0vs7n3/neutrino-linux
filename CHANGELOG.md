@@ -105,8 +105,8 @@ Applied the tested fixes from the independent review handoff (commit `ce50348`):
   `scripts/verify_all.sh`, `scripts/swarm_test.sh`, `tests/test_harness.py`.
 - Portable build/install scripts (no hardcoded repo paths), CLI `--kv-mode`,
   LICENSE (MIT for code) + NOTICE, docs (`README`, `docs/architecture.md`,
-  `docs/troubleshooting.md`, `docs/api.md`, `docs/start.md` /
-  `getting-started` if present, `docs/compressed_kv.md`, `docs/draft_head.md`,
+  `docs/troubleshooting.md`, `docs/api.md`, `docs/compressed_kv.md`,
+  `docs/draft_head.md`,
   `docs/verification.md`, `docs/benchmarks.json`).
 
 ### Known limitations
