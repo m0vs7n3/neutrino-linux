@@ -28,6 +28,7 @@
 | Metric | W0 | Final |
 |---|---:|---:|
 | Hand-written LOC | 17,710 LOC | 17,089 LOC |
+| Hand-written LOC incl. scanner (72 files, final tree) | 17,710 LOC | 17,690 LOC (0.11% saved — gap 2,636 LOC) |
 | Source files | 68 | 71 |
 | README lines | 768 lines | 215 lines |
 | All Markdown lines | 3,534 lines | 2,676 lines |
