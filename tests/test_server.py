@@ -21,6 +21,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "tools" / "neutrino.py"
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_support import FakeEngine, http_request as request, json_request  # noqa: E402
 SLOW_TIMEOUT = float(os.environ.get("NEUTRINO_TEST_TIMEOUT", "240"))
 SKIP_SLOW = os.environ.get("NEUTRINO_SKIP_SLOW", "") in ("1", "true", "yes")
 
@@ -113,34 +115,6 @@ def start_server(extra_args: list[str], port: int, tmpdir: Path, name: str) -> S
         log_file.seek(0)
         raise RuntimeError(f"server failed to start; log:\n{log_file.read()}")
     return ServerHandle(proc, port, log_path, log_file)
-
-
-def request(port: int, method: str, path: str, obj=None, raw: bytes | None = None,
-            headers: dict | None = None, timeout: float = 30.0):
-    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
-    body = raw if raw is not None else (json.dumps(obj).encode("utf-8") if obj is not None else None)
-    hdrs = dict(headers or {})
-    if body is not None and raw is None:
-        hdrs.setdefault("Content-Type", "application/json")
-    conn.request(method, path, body=body, headers=hdrs)
-    resp = conn.getresponse()
-    data = resp.read()
-    status = resp.status
-    resp_headers = {k.lower(): v for k, v in resp.getheaders()}
-    conn.close()
-    return status, resp_headers, data
-
-
-def json_request(port: int, method: str, path: str, obj=None, raw: bytes | None = None,
-                 headers: dict | None = None, timeout: float = 30.0):
-    status, rh, data = request(port, method, path, obj=obj, raw=raw, headers=headers,
-                               timeout=timeout)
-    parsed = None
-    try:
-        parsed = json.loads(data.decode("utf-8"))
-    except Exception:
-        pass
-    return status, rh, parsed, data
 
 
 def assert_error(test: unittest.TestCase, status: int, body: dict, expected_status: int,
@@ -579,25 +553,6 @@ class ConfigAuthCorsTests(unittest.TestCase):
                         pass
             self.assertTrue(any(r.get("event") == "request" and "status" in r
                                 for r in json_lines), log)
-
-
-class FakeEngine:
-    max_seq = 128
-    backend = "cpu"
-    backend_info = "fake"
-
-    def __init__(self):
-        import numpy as np  # test-only dependency already in .venv
-        self.np = np
-        self.seq = []
-        self.i = 0
-
-    def set_seq(self, ids):
-        self.seq = list(ids)
-        self.i = 0
-
-    def reset(self):
-        self.i = 0
 
 
 class FeatureTests(unittest.TestCase):
