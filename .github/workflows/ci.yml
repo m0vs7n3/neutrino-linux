@@ -16,7 +16,7 @@ jobs:
   build-and-test:
     name: build-and-test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
@@ -32,6 +32,8 @@ jobs:
           python3 -m venv .venv
           .venv/bin/pip install --upgrade pip
           .venv/bin/pip install 'tokenizers>=0.20,<1.0' jinja2 numpy
+      - name: Python syntax check
+        run: git ls-files -z '*.py' | xargs -0 .venv/bin/python -m py_compile
       - name: Validate shaders
         run: ./scripts/validate_shaders.sh
       - name: Configure and build
@@ -45,11 +47,27 @@ jobs:
           .venv/bin/python tests/test_fuzz.py
           .venv/bin/python tests/test_security.py
           .venv/bin/python tests/test_harness.py --json build/test-report.json
+          NEUTRINO_SKIP_SLOW=1 .venv/bin/python tests/test_server.py
           ./scripts/deep_test.sh
+      - name: Procedural scanner self-test
+        run: .venv/bin/python tools/bullshit_scan.py --self-test
+      - name: Truth / hygiene / claim check
+        run: .venv/bin/python tools/bullshit_scan.py . --check --json build/bullshit-report.json
+      - name: Deterministic no-generated-files check
+        run: |
+          set -euo pipefail
+          if git ls-files | grep -Eq '(^|/)build/|\.(spv|o|so|pyc|weights)$'; then
+            echo "error: build or generated artifact is tracked" >&2
+            exit 1
+          fi
+          git diff --exit-code
+          test -z "$(git status --porcelain --untracked-files=all)"
       - name: Upload test report
         if: always()
         uses: actions/upload-artifact@v7
         with:
           name: test-report-${{ matrix.os }}
-          path: build/test-report.json
+          path: |
+            build/test-report.json
+            build/bullshit-report.json
           if-no-files-found: ignore
