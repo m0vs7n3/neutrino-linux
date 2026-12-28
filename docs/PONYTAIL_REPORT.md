@@ -11,6 +11,10 @@
   vendored, asset, result and model trees/files (`assets/`, `third_party/`,
   `models/`, `build/`, `.venv/`, `docs/blood-ref/`, `docs/upstream/`,
   `bench/results/`, `tests/expected/`, `tests/prompts/`).
+- Scanner scope: the mandated truth/hygiene gate `tools/bullshit_scan.py`
+  (601 LOC, 1 file) is counted separately. The primary table below is
+  product/tooling source at the source-polish commit excluding that audit tool;
+  the scanner-inclusive row shows the complete final tree for transparency.
 - Duplicate/dead/documentation scan: git-tracked files at the same commits. Its
   code LOC metric excludes `.glsl` shader helper templates while the canonical
   count includes them (this repository has 8 `.glsl` LOC); duplicate block
@@ -26,7 +30,7 @@
 | Hand-written LOC | 17,710 LOC | 17,089 LOC |
 | Source files | 68 | 71 |
 | README lines | 768 lines | 215 lines |
-| All Markdown lines | 3,534 lines | 3,134 lines |
+| All Markdown lines | 3,534 lines | 2,676 lines |
 | Duplicate function groups / raw repeated-body lines | 6 / 27 | 3 / 9 |
 | Repeated 5-line windows / upper duplicate lines | 104 / 1,650 | 46 / 550 |
 | Dead private symbols | 0 | 0 |
@@ -34,8 +38,9 @@
 | Comment/LOC ratio | 3.4 percent | 3.5 percent |
 
 Saved 621 LOC (3.51% of baseline). **GAP against the target**: 2,035 LOC above
-the 15 percent target. The repository is honest about this gap; it is not a
-claimed success.
+the 15 percent target. Including the mandated 601-LOC audit scanner, the final
+tree is 17,690 LOC (0.11% saved), 2,636 LOC above target. The repository is
+honest about this gap; it is not a claimed success.
 
 Verification evidence retained: 391 offline checks in the deep regression suite
 (see `README.md` and `docs/benchmarks.json`), plus the existing real-weight
