@@ -16,8 +16,7 @@ shared float red[256];
 shared float inv_rms[6];
 shared float logits[8];
 shared float probs[6];
-float ldf(uint off) { return uintBitsToFloat(s[off >> 2]); }
-void stf(uint off, float v) { s[off >> 2] = floatBitsToUint(v); }
+#include "common.glsl"
 const float INV_SQRT_2304 = 0.020833333333333332; // 1/48
 void main() {
   uint tid = gl_LocalInvocationID.x;

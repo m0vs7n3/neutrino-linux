@@ -10,15 +10,7 @@ layout(std430, binding = 3) buffer ST { float st[]; };
 shared float sx[2304];
 shared float sNF5[32];
 const float NF5[32] = float[32](-3.26171875, -2.69140625, -2.318359375, -2.029296875, -1.7880859375, -1.5771484375, -1.3876953125, -1.212890625, -1.0498046875, -0.8955078125, -0.748046875, -0.60546875, -0.46728515625, -0.331787109375, -0.1983642578125, -0.06597900390625, 0.06597900390625, 0.1983642578125, 0.331787109375, 0.46728515625, 0.60546875, 0.748046875, 0.8955078125, 1.0498046875, 1.212890625, 1.3876953125, 1.5771484375, 1.7880859375, 2.029296875, 2.318359375, 2.69140625, 3.26171875);
-float ldf(uint off) { return uintBitsToFloat(s[off >> 2]); }
-float ldsh(uint off) {
-  uint w = s[off >> 2];
-  return unpackHalf2x16((off & 2u) != 0u ? (w >> 16) : w).x;
-}
-float ldhw(uint byte_off) {
-  uint w = pay[byte_off >> 2];
-  return unpackHalf2x16((byte_off & 2u) != 0u ? (w >> 16) : w).x;
-}
+#include "common.glsl"
 void main() {
   uint tid = gl_LocalInvocationID.x;
   if (tid < 32u) sNF5[tid] = NF5[tid];

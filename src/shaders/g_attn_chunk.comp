@@ -20,7 +20,7 @@ shared float vsum[256];
 shared float vscale[128];
 const float LM4[16] = float[16](-2.67773,-2.03320,-1.58984,-1.23340,-0.924316,-0.643066,-0.379150,-0.125244,0.125244,0.379150,0.643066,0.924316,1.23340,1.58984,2.03320,2.67773);
 const float LM2[4] = float[4](-1.504880,-0.452148,0.452148,1.504880);
-float ldf(uint off) { return uintBitsToFloat(s[off >> 2]); }
+#include "common.glsl"
 void main() {
   uint tid = gl_LocalInvocationID.x;
   uint h = gl_WorkGroupID.x;

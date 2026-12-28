@@ -14,12 +14,7 @@ layout(std430, binding = 3) buffer ST { float st[]; };
 shared float sx[3072];
 const float NF4[16] = float[16](-2.732421875, -2.068359375, -1.6181640625, -1.255859375, -0.9423828125, -0.65673828125, -0.387939453125, -0.12841796875, 0.12841796875, 0.387939453125, 0.65673828125, 0.9423828125, 1.255859375, 1.6181640625, 2.068359375, 2.732421875);
 const float INV_SQRT5 = 0.44721359549995793;
-float ldf(uint off) { return uintBitsToFloat(s[off >> 2]); }
-void stf(uint off, float v) { s[off >> 2] = floatBitsToUint(v); }
-float ldsh(uint off) {
-  uint w0 = s[off >> 2];
-  return unpackHalf2x16((off & 2u) != 0u ? (w0 >> 16) : w0).x;
-}
+#include "common.glsl"
 void main() {
   uint tid = gl_LocalInvocationID.x;
   uint in_dim = pc.in_dim;

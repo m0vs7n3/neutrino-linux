@@ -7,8 +7,7 @@ layout(std430, binding = 0) readonly buffer W { uint w[]; };
 layout(std430, binding = 1) buffer S { uint s[]; };
 layout(std430, binding = 2) readonly buffer KV { float16_t kv[]; };
 layout(std430, binding = 3) buffer ST { float st[]; };
-float ldf(uint off) { return uintBitsToFloat(s[off >> 2]); }
-float ldsh(uint off) { uint w0 = s[off >> 2]; return unpackHalf2x16((off & 2u) != 0u ? (w0 >> 16) : w0).x; }
+#include "common.glsl"
 void main() {
   uint i = gl_WorkGroupID.x * 256u + gl_LocalInvocationID.x;
   if (i >= pc.out_dim) return;

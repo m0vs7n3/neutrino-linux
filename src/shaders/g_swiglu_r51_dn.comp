@@ -9,8 +9,7 @@ layout(std430, binding = 1) buffer S { uint s[]; };
 layout(std430, binding = 2) readonly buffer KV { float16_t kv[]; };
 layout(std430, binding = 3) buffer ST { float st[]; };
 shared float buf[128];
-float ldf(uint off) { return uintBitsToFloat(s[off >> 2]); }
-float r16(float x) { return unpackHalf2x16(packHalf2x16(vec2(x, 0.0))).x; }
+#include "common.glsl"
 void main() {
   uint tid = gl_LocalInvocationID.x;
   uint b = gl_WorkGroupID.x;
