@@ -28,6 +28,11 @@ raw_tool = '<|message_model|>get_weather<|content_invoke_tool_json|>{"name":"get
 c, r, tc = parse_generated(raw_tool, "header")
 assert c == "" and len(tc) == 1 and tc[0]["function"]["name"] == "get_weather"
 assert tc[0]["function"]["arguments"] == '{"city":"Paris"}'
+# Back-to-back tool blocks without a message boundary keep both calls.
+raw_two_tools = ('<|message_model|><|content_invoke_tool_json|>{"name":"a","args":{"x":1}}'
+                 '<|content_invoke_tool_json|>{"name":"b","args":{"y":2}}<|end_message|>')
+c, r, tc = parse_generated(raw_two_tools, "header")
+assert c == "" and r == "" and [t["function"]["name"] for t in tc] == ["a", "b"], tc
 
 logits = np.array([0.0, 100.0, 1.0], dtype=np.float32)
 assert sample_logits(logits, 0.0, 0.95, np.random.default_rng(0)) == 1

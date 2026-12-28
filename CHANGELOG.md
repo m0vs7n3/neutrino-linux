@@ -13,6 +13,11 @@
   `.gitattributes`, and `docs/README.md`.
 - Polished CI: least-privilege permissions, concurrency cancellation,
   `workflow_dispatch`, timeouts, named matrix jobs and test-report artifacts.
+- Fixed non-stream `parse_generated` dropping the first call when two tool
+  blocks are adjacent (now matches `IncrementalParser`; regression tests in
+  `tests/test_frontend.py` and `tests/test_harness.py`).
+- Unhandled server exceptions now return a generic `internal server error`
+  message; details stay in the server traceback.
 
 ## 0.3.0 — 2026-12-25
 

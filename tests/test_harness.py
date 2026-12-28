@@ -481,12 +481,15 @@ def suite_adversarial(s: Suite) -> None:
     raw_tool_text = ('<|content_invoke_tool_json|>{"tool":"lookup","arguments":"{\\"q\\":1}"}'
                      '<|end_message|>')
     raw_bad_tool = '<|content_invoke_tool_json|>not json<|end_message|>'
+    raw_two_tools = ('<|message_model|><|content_invoke_tool_json|>{"name":"a","args":{"x":1}}'
+                     '<|content_invoke_tool_json|>{"name":"b","args":{"y":2}}<|end_message|>')
     raw_plain_text = '4<|end_message|><|content_model_end_sampling|>'
     parse_cases = [
         ("reasoning+content", raw_reason, "header"),
         ("tool json", raw_tool, "header"),
         ("tool string args", raw_tool_text, "header"),
         ("invalid tool falls back to content", raw_bad_tool, "header"),
+        ("two consecutive tool calls", raw_two_tools, "header"),
         ("plain text initial mode", raw_plain_text, "text"),
         ("no marker text", "plain output", "text"),
         ("header ignored text", "<|message_model|>ignored<|content_text|>shown", "header"),

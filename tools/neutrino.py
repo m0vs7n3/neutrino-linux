@@ -436,6 +436,10 @@ def parse_generated(raw: str, initial_mode: str = "header") -> tuple[str, str, l
         elif tag == "<|content_text|>":
             mode = "text"
         elif tag in ("<|content_invoke_tool_json|>", "<|content_invoke_tool_text|>"):
+            # Multiple tool blocks may follow each other without a message
+            # boundary; flush the previous block before starting a new one,
+            # matching IncrementalParser's semantics.
+            flush_tool()
             mode = "tool"
             tool_buf = []
         elif tag in ("<|message_model|>", "<|message_user|>", "<|message_system|>", "<|message_tool|>"):
@@ -2075,7 +2079,7 @@ class NeutrinoHandler(BaseHTTPRequestHandler):
                 self.close_connection = True
         except (BrokenPipeError, ConnectionResetError, TimeoutError):
             self.close_connection = True
-        except Exception as e:
+        except Exception:
             traceback.print_exc(file=sys.stderr)
             self.server.metrics.record_error("internal_error")
             # Stop taking new work before the client can observe the 500.
@@ -2085,7 +2089,7 @@ class NeutrinoHandler(BaseHTTPRequestHandler):
             if not self._headers_started:
                 try:
                     self._send_api_error(APIError(
-                        500, f"internal server error: {e}", "server_error", code="internal_error"))
+                        500, "internal server error", "server_error", code="internal_error"))
                 except Exception:
                     self.close_connection = True
             else:

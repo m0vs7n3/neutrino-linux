@@ -1267,7 +1267,7 @@ def section_http_hardening(t: T) -> None:
             "reasoning_effort": "none", "max_tokens": 8,
         }, timeout=5)
         t.ok("engine failure returns 500 error envelope",
-             is_error(body, st, 500, code="internal_error", message_contains="Vulkan device lost"),
+             is_error(body, st, 500, code="internal_error", message_contains="internal server error"),
              (st, raw[:300]))
         t.ok("engine failure poisons generator and initiates shutdown",
              "Vulkan device lost" in (srv.gen.failed or "")
@@ -1331,7 +1331,7 @@ def section_http_hardening(t: T) -> None:
         })
         t.ok("NaN logits become an error, not an answer",
              is_error(body, st, 500, code="internal_error",
-                      message_contains="broken numbers"),
+                      message_contains="internal server error"),
              (st, raw[:300]))
 
 
