@@ -12,11 +12,11 @@ results/models trees) is counted with the same method documented in
 [`docs/stats/ponytail_metrics.json`](stats/ponytail_metrics.json).
 
 - W0 baseline: `17,710 LOC` (commit `f43e41b`).
-- Final product-source: `17,033 LOC` in `72` files.
-- Saved: `677 LOC` (`3.82%`); target is `15,054 LOC` (`-15%`), leaving a
-  `1,979 LOC` gap (unchanged target).
-- Including the mandated 601-LOC audit scanner (`tools/bullshit_scan.py`):
-  `17,634 LOC` in `73` files; `76 LOC` (`0.43%`) saved, `2,580 LOC` above the
+- Final product-source: `17,051 LOC` in `72` files.
+- Saved: `659 LOC` (`3.72%`); target is `15,054 LOC` (`-15%`), leaving a
+  `1,997 LOC` gap (unchanged target).
+- Including the mandated 593-LOC audit scanner (`tools/bullshit_scan.py`):
+  `17,644 LOC` in `73` files; `66 LOC` (`0.37%`) saved, `2,590 LOC` above the
   target.
 - Target calculation reference: `15,054 LOC` is 85% of `17,710 LOC`.
 

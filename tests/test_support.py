@@ -42,7 +42,7 @@ def tok_ids(a, b=None) -> list[int]:
 
 
 def text_seq(a, b=None) -> list[int]:
-    return tok_ids(a) if b is None else tok_ids(a, b) + [END_MESSAGE, EOS]
+    return (tok_ids(a) if b is None else tok_ids(a, b)) + [END_MESSAGE, EOS]
 
 
 class FakeEngine:
@@ -395,7 +395,8 @@ def clean_env(extra: dict | None = None) -> dict:
 
 @contextlib.contextmanager
 def patched_env(values: dict[str, str | None]):
-    saved = {k: os.environ.get(k) for k in ENV_KEYS}
+    keys = set(ENV_KEYS) | set(values.keys())
+    saved = {k: os.environ.get(k) for k in keys}
     try:
         for k in ENV_KEYS:
             os.environ.pop(k, None)
@@ -413,7 +414,15 @@ def patched_env(values: dict[str, str | None]):
                 os.environ[k] = v
 
 def sse_json_chunks(raw: bytes) -> list[dict]:
-    return [json.loads(x) for x in (sse_payloads(raw) or [])[:-1] if x != "[DONE]"]
+    payloads = sse_payloads(raw)
+    if not payloads:
+        raise AssertionError("SSE stream has no data payloads")
+    if payloads[-1] != "[DONE]":
+        raise AssertionError(f"SSE stream missing trailing [DONE]: got {payloads[-1]!r}")
+    body = payloads[:-1]
+    if "[DONE]" in body:
+        raise AssertionError("SSE stream contains mid-stream [DONE]")
+    return [json.loads(x) for x in body]
 
 
 def chat_sse_summary(raw: bytes):

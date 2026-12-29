@@ -10,22 +10,22 @@
     "target_reduction_pct": 15,
     "glsl_template_loc": 8,
     "loc_scope": "product and tooling source at final_source_commit, excluding the mandated audit scanner tools/bullshit_scan.py",
-    "scanner_loc_excluded": 601
+    "scanner_loc_excluded": 593
   },
   "loc": {
     "w0": 17710,
-    "final": 17033,
-    "saved": 677,
-    "saved_pct": 3.82,
+    "final": 17051,
+    "saved": 659,
+    "saved_pct": 3.72,
     "target_15pct_loc": 15054,
-    "gap_above_target_loc": 1979,
+    "gap_above_target_loc": 1997,
     "files_w0": 68,
     "files_final": 72,
-    "final_including_scanner_loc": 17634,
+    "final_including_scanner_loc": 17644,
     "files_final_including_scanner": 73,
-    "saved_including_scanner_loc": 76,
-    "saved_including_scanner_pct": 0.43,
-    "gap_above_target_loc_including_scanner": 2580
+    "saved_including_scanner_loc": 66,
+    "saved_including_scanner_pct": 0.37,
+    "gap_above_target_loc_including_scanner": 2590
   },
   "docs": {
     "readme_lines_w0": 768,
@@ -56,7 +56,7 @@
     {
       "path": "tools/neutrino.py",
       "w0": 3283,
-      "final": 3130
+      "final": 3148
     },
     {
       "path": "src/vulkan_backend.cpp",
@@ -81,6 +81,6 @@
   ],
   "test_counts": {
     "offline_deep_checks": 391,
-    "test_files": 14
+    "test_files": 15
   }
 }

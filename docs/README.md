@@ -10,6 +10,7 @@ server and compatibility summary. The documents below go deeper.
 | [Format & compute spec](spec.md) | `FV51MAC1` container layout, tensor directory, model geometry, embedding tiers, R51 rotations, block attention residual, MoE routing and compute math |
 | [Compressed KV](compressed_kv.md) | Simplified per-token K4/V2 runtime format and how it differs from Fermion's reference `k4v2`/`k3v2` bitstream |
 | [Draft head notes](draft_head.md) | `Neutrino-2-Draft` (`FEAG3M01`/`FEAG3M02`) checkpoint notes; speculative decoding is **not implemented** |
+| [Known limits](KNOWN_LIMITS.md) | Consolidated honest limits and deferred items across runtime, KV, HTTP API and testing |
 | [Verification log](verification.md) | Captured real-weight evidence: parity runs, benchmarks, 8K needle tests, review rounds, prompt snapshot smoke, CPU/GPU test suites |
 | [Benchmarks JSON](benchmarks.json) | Canonical machine-readable throughput, memory, quality and gate data |
 | [Troubleshooting](troubleshooting.md) | Missing/invalid weights, Vulkan/Aurora failures, OOM, config, Python/library paths, service logs |

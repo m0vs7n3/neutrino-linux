@@ -104,8 +104,6 @@ class NativeEngine:
         L.n2_reset.argtypes = [ctypes.c_void_p]
         L.n2_pos.argtypes = [ctypes.c_void_p]
         L.n2_pos.restype = ctypes.c_uint32
-        L.n2_kv_bytes.argtypes = [ctypes.c_void_p]
-        L.n2_kv_bytes.restype = ctypes.c_uint64
         L.n2_step.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.POINTER(ctypes.c_float)]
         L.n2_step.restype = ctypes.c_int
         L.n2_last_error.argtypes = [ctypes.c_void_p]
@@ -116,8 +114,6 @@ class NativeEngine:
         L.n2_restore_state.restype = ctypes.c_int
         L.n2_has_saved_state.argtypes = [ctypes.c_void_p]
         L.n2_has_saved_state.restype = ctypes.c_int
-        L.n2_saved_pos.argtypes = [ctypes.c_void_p]
-        L.n2_saved_pos.restype = ctypes.c_uint32
         err = ctypes.create_string_buffer(512)
         mode = {"cpu": 0, "vulkan": 1, "auto": 2}.get(str(backend).lower())
         if mode is None:
@@ -449,22 +445,34 @@ def _parse_tool_payload(payload: str) -> Optional[dict]:
     obj = None
     for cut in range(0, min(6, len(payload)) + 1):
         try:
-            obj = json.loads(payload[: len(payload) - cut] if cut else payload)
+            obj = json.loads(
+                payload[: len(payload) - cut] if cut else payload,
+                parse_constant=_reject_json_constant,
+            )
             break
         except Exception:
             continue
     if not isinstance(obj, dict):
         return None
-    name = obj.get("name") or obj.get("tool") or ""
-    args = obj.get("args", obj.get("arguments", {}))
+    name = obj.get("name") or obj.get("tool")
+    if not isinstance(name, str) or not name.strip():
+        return None
+    args = obj.get("args")
+    if args is None:
+        args = obj.get("arguments")
+    if args is None:
+        args = {}
     if isinstance(args, str):
         args_s = args
     else:
-        args_s = json.dumps(args, separators=(",", ":"), ensure_ascii=False)
+        try:
+            args_s = json.dumps(args, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+        except ValueError:
+            return None
     return {
         "id": "call_" + uuid.uuid4().hex[:24],
         "type": "function",
-        "function": {"name": str(name), "arguments": args_s},
+        "function": {"name": name.strip(), "arguments": args_s},
     }
 
 
@@ -515,8 +523,10 @@ class IncrementalParser:
 
     def _handle_marker(self, tag: str, events: list) -> None:
         if tag == "<|content_thinking|>":
+            self._flush_tool(events)
             self.mode = "think"
         elif tag == "<|content_text|>":
+            self._flush_tool(events)
             self.mode = "text"
         elif tag in ("<|content_invoke_tool_json|>", "<|content_invoke_tool_text|>"):
             self._flush_tool(events)
@@ -526,7 +536,9 @@ class IncrementalParser:
                      "<|message_tool|>", "<|end_message|>"):
             self._flush_tool(events)
             self.mode = "header"
-        # <|content_model_end_sampling|>, <|end_turn|>, <|unused_200011|>: no-op
+        elif tag == "<|content_model_end_sampling|>":
+            self._flush_tool(events)
+        # <|end_turn|>, <|unused_200011|>: no-op
 
     def feed(self, text: str) -> list:
         events: list = []
@@ -1979,11 +1991,15 @@ class NeutrinoHandler(BaseHTTPRequestHandler):
             self.close_connection = True
         except Exception:
             traceback.print_exc(file=sys.stderr)
-            self.server.metrics.record_error("internal_error")
             # Stop taking new work before the client can observe the 500.
             self._shutdown_if_failed()
-            self._respond_or_close(APIError(
-                500, "internal server error", "server_error", code="internal_error"))
+            if not self._headers_started:
+                self._respond_or_close(APIError(
+                    500, "internal server error", "server_error", code="internal_error"))
+            else:
+                self.server.metrics.record_error("internal_error")
+                self._extra["error_code"] = "internal_error"
+                self.close_connection = True
         finally:
             status = self._status or (499 if self._client_gone else 500)
             try:
@@ -2427,12 +2443,14 @@ class NeutrinoHandler(BaseHTTPRequestHandler):
             self._extra["cancelled"] = True
             self.server.metrics.record_cancel()
             self._cancel_event.set()
-        except Exception as e:
+        except Exception:
+            traceback.print_exc(file=sys.stderr)
+            self._shutdown_if_failed()
             if not self._client_gone:
                 self.server.metrics.record_error("generation_failed")
                 self._extra["error_code"] = "generation_failed"
                 self._sse_send({"error": {
-                    "message": f"generation failed: {e}", "type": "server_error",
+                    "message": "generation failed", "type": "server_error",
                     "param": None, "code": "generation_failed",
                 }})
                 self._sse_done()

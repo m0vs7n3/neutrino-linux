@@ -129,8 +129,8 @@ Vulkan stages, KV/prompt-state cache, shaders, threads, C ABI and HTTP pipeline;
 
 Real weights on Apple M5 (G17G C0), Arch Linux ARM, Mesa Vulkan Aurora, 14 GiB
 unified memory, final compressed-KV build. Method notes and raw logs:
-[`docs/verification.md`](docs/verification.md) §8 and §10; canonical values:
-[`docs/benchmarks.json`](docs/benchmarks.json).
+[`docs/verification.md`](docs/verification.md) (Benchmarks / memory and Parity / GPU tests);
+canonical values: [`docs/benchmarks.json`](docs/benchmarks.json).
 
 | Workload | Result | KV / peak RSS |
 |---|---:|---|
@@ -144,8 +144,7 @@ unified memory, final compressed-KV build. Method notes and raw logs:
 
 32K–131K rows are kernel-level position-stepped timings from
 `build/bench_graph` (full KV allocated and zeroed; not full prefills). Run one
-model process at a time on a 14 GiB machine. Parity evidence:
-[`docs/verification.md`](docs/verification.md) §10. Gates: 1K prefill, 16K
+model process at a time on a 14 GiB machine. Parity evidence: [`docs/verification.md`](docs/verification.md) (Parity / GPU tests). Gates: 1K prefill, 16K
 decode, 131K KV/RSS and 8K needle are **MET**; speculative decoding and exact
 `k4v2`/`k3v2` bitstream remain **NOT MET**.
 
@@ -159,6 +158,7 @@ decode, 131K KV/RSS and 8K needle are **MET**; speculative decoding and exact
 .venv/bin/python tests/test_security.py
 .venv/bin/python tests/test_harness.py --json build/test-report.json
 ./scripts/deep_test.sh                                  # 391 offline checks
+.venv/bin/python -m unittest tests.test_server.FeatureTests
 NEUTRINO_SKIP_SLOW=1 .venv/bin/python tests/test_server.py
 
 # Real weights / GPU (serialize; one model process at a time):

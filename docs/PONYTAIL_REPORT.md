@@ -50,7 +50,7 @@ removed to manufacture line-count savings.
 
 ## Largest final files (W0 -> final)
 
-- `tools/neutrino.py`: 3,283 -> 3,130 LOC — single-file CLI/tokenizer/parser,
+- `tools/neutrino.py`: 3,283 -> 3,148 LOC — single-file CLI/tokenizer/parser,
   validation, OpenAI-compatible HTTP/SSE server and config (intentional for the
   self-contained installer layout).
 - `src/vulkan_backend.cpp`: 2,074 -> 2,040 LOC — Vulkan device/pipeline/graph and

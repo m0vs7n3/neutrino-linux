@@ -5,7 +5,15 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tools"))
-from neutrino import NeutrinoTokenizer, parse_generated, sample_logits, default_thinking_budget  # noqa: E402
+from neutrino import (  # noqa: E402
+    IncrementalParser,
+    NeutrinoHandler,
+    NeutrinoTokenizer,
+    _parse_tool_payload,
+    default_thinking_budget,
+    parse_generated,
+    sample_logits,
+)
 
 import numpy as np
 
@@ -38,4 +46,79 @@ logits = np.array([0.0, 100.0, 1.0], dtype=np.float32)
 assert sample_logits(logits, 0.0, 0.95, np.random.default_rng(0)) == 1
 assert default_thinking_budget(4096, "medium", None) == 2048
 assert default_thinking_budget(4096, "none", None) == 0
+# _parse_tool_payload hardening: reject unnamed dicts, non-finite JSON constants, normalize null args.
+assert _parse_tool_payload('{"args":{"x":1}}') is None
+assert _parse_tool_payload('{"name":"","args":{}}') is None
+assert _parse_tool_payload('{"name":"   ","args":{}}') is None
+assert _parse_tool_payload('{"name":123,"args":{}}') is None
+assert _parse_tool_payload('{"name":"f","args":{"x":NaN}}') is None
+assert _parse_tool_payload('{"name":"f","args":{"x":Infinity}}') is None
+tc_null = _parse_tool_payload('{"name":"ping","args":null}')
+assert tc_null is not None and tc_null["function"] == {"name": "ping", "arguments": "{}"}, tc_null
+tc_null2 = _parse_tool_payload('{"tool":"pong","arguments":null}')
+assert tc_null2 is not None and tc_null2["function"] == {"name": "pong", "arguments": "{}"}, tc_null2
+
+# IncrementalParser flushes tool_buf on content_text, content_thinking, and content_model_end_sampling.
+for end_tag, expected_mode in (
+    ("<|content_text|>", "text"),
+    ("<|content_thinking|>", "think"),
+    ("<|content_model_end_sampling|>", "tool"),
+):
+    ip = IncrementalParser("header")
+    evs = ip.feed('<|content_invoke_tool_json|>{"name":"t","args":{"k":1}}' + end_tag)
+    evs.extend(ip.finish())
+    tcs = [v for k, v in evs if k == "tool_call"]
+    assert len(tcs) == 1 and tcs[0]["function"]["name"] == "t", (end_tag, evs)
+    assert ip.mode == expected_mode, (end_tag, ip.mode)
+
+# _stream_guard sanitizes exceptions, logs traceback to stderr, and shuts down before emitting SSE.
+import io as _io
+import contextlib as _cl
+from types import SimpleNamespace as _SN
+
+_order = []
+_sent = []
+_errors = []
+
+
+class _FakeHandler:
+    _stream_guard = NeutrinoHandler._stream_guard
+
+    def __init__(self):
+        self._client_gone = False
+        self._extra = {}
+        self._cancel_event = SimpleNamespace = type("E", (), {"set": lambda self: None})()
+        self.server = _SN(metrics=_SN(
+            record_error=lambda code: _errors.append(code),
+            record_cancel=lambda: None,
+        ))
+
+    def _shutdown_if_failed(self):
+        _order.append("shutdown")
+
+    def _sse_send(self, obj):
+        _order.append("sse_send")
+        _sent.append(obj)
+        return True
+
+    def _sse_done(self):
+        _order.append("sse_done")
+        return True
+
+
+def _boom():
+    raise RuntimeError("secret-internal-path:/root/key")
+
+
+_stderr = _io.StringIO()
+with _cl.redirect_stderr(_stderr):
+    _FakeHandler()._stream_guard(_boom)
+assert "secret-internal-path" in _stderr.getvalue(), "traceback missing from stderr"
+assert _order == ["shutdown", "sse_send", "sse_done"], _order
+assert _errors == ["generation_failed"], _errors
+assert _sent == [{"error": {
+    "message": "generation failed", "type": "server_error",
+    "param": None, "code": "generation_failed",
+}}], _sent
+
 print("frontend tests passed")
