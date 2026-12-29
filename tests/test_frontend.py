@@ -83,15 +83,45 @@ _errors = []
 
 class _FakeHandler:
     _stream_guard = NeutrinoHandler._stream_guard
+    _dispatch = NeutrinoHandler._dispatch
+    _respond_or_close = NeutrinoHandler._respond_or_close
+    _send_api_error = NeutrinoHandler._send_api_error
 
-    def __init__(self):
+    def __init__(self, headers_started: bool = False):
         self._client_gone = False
+        self._start_headers_in_route = headers_started
+        self._headers_started = False
         self._extra = {}
-        self._cancel_event = SimpleNamespace = type("E", (), {"set": lambda self: None})()
-        self.server = _SN(metrics=_SN(
-            record_error=lambda code: _errors.append(code),
-            record_cancel=lambda: None,
-        ))
+        self._cancel_event = _SN(set=lambda: None)
+        self.headers = {}
+        self.path = "/boom"
+        self.connection = object()
+        self.close_connection = False
+        self.server = _SN(
+            idle_lock=_cl.nullcontext(),
+            idle={},
+            shutdown_event=_SN(is_set=lambda: False),
+            metrics=_SN(
+                record_error=lambda code: _errors.append(code),
+                record_cancel=lambda: None,
+                observe_request=lambda m, e, s: None,
+            ),
+        )
+
+    def _safe_request_id(self, _):
+        return "req-test"
+
+    def _route(self, _):
+        if self._start_headers_in_route:
+            self._headers_started = True
+        raise RuntimeError("boom-dispatch")
+
+    def _send_json(self, obj, code=200, headers=None):
+        self._status = code
+        self._headers_started = True
+
+    def _log_request(self, method, status):
+        self._last_log = (method, status)
 
     def _shutdown_if_failed(self):
         _order.append("shutdown")
@@ -120,5 +150,19 @@ assert _sent == [{"error": {
     "message": "generation failed", "type": "server_error",
     "param": None, "code": "generation_failed",
 }}], _sent
+
+# _dispatch records internal_error exactly once both before and after _headers_started.
+for _started in (False, True):
+    _errors.clear()
+    _order.clear()
+    _h = _FakeHandler(headers_started=_started)
+    with _cl.redirect_stderr(_io.StringIO()):
+        _h._dispatch("GET")
+    assert _errors == ["internal_error"], (_started, _errors)
+    assert _order == ["shutdown", "shutdown"], (_started, _order)
+    if _started:
+        assert _h.close_connection is True
+    else:
+        assert _h._status == 500
 
 print("frontend tests passed")
