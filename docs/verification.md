@@ -111,5 +111,5 @@ suppressed=19. Final product-source hand-written LOC is 17,033 LOC (72 files),
 saved 677 LOC (3.82%) from 17,710 LOC W0, leaving 1,979 LOC above the 15%
 target 15,054 LOC; including the 601-LOC audit scanner the final tree is
 17,634 LOC (73 files; 0.43% saved; gap 2,580 LOC). Reproduced from
-`docs/PONYTAIL_REPORT.md` / `docs/stats/ponytail_metrics.json`; see
+`docs/archive/PONYTAIL_REPORT.md` / `docs/stats/ponytail_metrics.json`; see
 `docs/KNOWN_LIMITS.md`.

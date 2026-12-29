@@ -8,7 +8,7 @@ details and evidence live in the linked documents.
 Scope and reproduction: product/tooling hand-written source (git-tracked code
 extensions plus `Makefile`/`CMakeLists.txt`, excluding generated/vendor/assets/
 results/models trees) is counted with the same method documented in
-[`docs/PONYTAIL_REPORT.md`](PONYTAIL_REPORT.md), with machine-readable values in
+[`docs/archive/PONYTAIL_REPORT.md`](archive/PONYTAIL_REPORT.md), with machine-readable values in
 [`docs/stats/ponytail_metrics.json`](stats/ponytail_metrics.json).
 
 - W0 baseline: `17,710 LOC` (commit `f43e41b`).

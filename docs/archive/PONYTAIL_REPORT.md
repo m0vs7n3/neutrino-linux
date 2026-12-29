@@ -30,8 +30,8 @@
 | Hand-written LOC | 17,710 LOC | 17,187 LOC |
 | Hand-written LOC incl. scanner (73 files, final tree) | 17,710 LOC | 17,780 LOC (-0.40% saved — gap 2,726 LOC) |
 | Source files | 68 | 72 |
-| README lines | 768 lines | 215 lines |
-| All Markdown lines | 3,534 lines | 2,799 lines |
+| README lines | 768 lines | 217 lines |
+| All Markdown lines | 3,534 lines | 2,803 lines |
 | Duplicate function groups / raw repeated-body lines | 6 / 27 | 1 / 3 |
 | Repeated 5-line windows / upper duplicate lines | 104 / 1,650 | 43 / 520 |
 | Dead private symbols | 0 | 0 |
@@ -74,7 +74,7 @@ The four files above the 1,500-line review threshold are justified in
   fixes, allowlist/rationale updates, and shared GLSL helpers
   (`common.glsl`/`load16.glsl`) remain included.
 - No further safe mechanical cuts of material size remain; see
-  [`docs/KNOWN_LIMITS.md`](KNOWN_LIMITS.md) for the gap statement.
+  [`docs/KNOWN_LIMITS.md`](../KNOWN_LIMITS.md) for the gap statement.
 - Rejected: data-driving or compressing the offline test assertions to cut lines
   (coverage loss); converting shader unrolling to runtime loops/arrays (GPU
   register/performance risk); removing compatibility wrappers, docs or benchmark

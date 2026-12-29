@@ -195,6 +195,8 @@ Guidelines and code map: [`CONTRIBUTING.md`](CONTRIBUTING.md).
 | [`docs/compressed_kv.md`](docs/compressed_kv.md) | Runtime K4/V2 vs Fermion reference `k4v2`/`k3v2` |
 | [`docs/draft_head.md`](docs/draft_head.md) | Draft-head reverse-engineering notes (spec only) |
 | [`docs/verification.md`](docs/verification.md) | Captured parity, benchmarks, needle, review evidence |
+| [`docs/KNOWN_LIMITS.md`](docs/KNOWN_LIMITS.md) | Consolidated honest limits and deferred items |
+| [`docs/BULLSHIT_ALLOW.md`](docs/BULLSHIT_ALLOW.md) | Justified, expiring scanner allowlist entries |
 | [`docs/benchmarks.json`](docs/benchmarks.json) | Canonical performance/memory/quality/gates data |
 | [`docs/troubleshooting.md`](docs/troubleshooting.md) | Weights, Vulkan/Aurora faults, OOM, config, Python paths, service logs |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) · [`SECURITY.md`](SECURITY.md) · [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md) | Contribution guide, security policy, community expectations |
