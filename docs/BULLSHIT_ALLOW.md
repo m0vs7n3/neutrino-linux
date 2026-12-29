@@ -105,3 +105,33 @@ must be fixed, not allowlisted. Expired entries fail the scanner.
 - owner: m0vs7n3
 - expiry: 2027-06-30
 - rule: repeated_block
+
+## src/shaders/g_attn_merge.comp
+- reason: Standard 128-lane shared-memory Walsh-Hadamard butterfly loop repeated in g_swiglu_r51_dn.comp; kept inline per standalone compute shader.
+- owner: m0vs7n3
+- expiry: 2027-06-30
+- rule: repeated_block
+
+## src/shaders/g_attn_prep.comp
+- reason: Descriptor binding layout preamble shared by graph KV shaders (g_block_mg_rot.comp, g_kv_sconv_store.comp).
+- owner: m0vs7n3
+- expiry: 2027-06-30
+- rule: repeated_block
+
+## src/shaders/g_block_attn_res.comp
+- reason: Standard 128-lane shared-memory reduction loop repeated in g_rmsnorm.comp; kept inline per standalone compute shader.
+- owner: m0vs7n3
+- expiry: 2027-06-30
+- rule: repeated_block
+
+## src/shaders/g_matvec_nf4.comp
+- reason: NF4/NF5/oproj matvec tile reduction epilogue repeated across standalone SPIR-V variants (g_matvec_nf5.comp, g_oproj_fused.comp).
+- owner: m0vs7n3
+- expiry: 2027-06-30
+- rule: repeated_block
+
+## src/vulkan_backend.cpp
+- reason: Boilerplate end_batch() and wait_ms/batch_count bookkeeping repeated across moe_gu, moe_dn and lm_head_raw.
+- owner: m0vs7n3
+- expiry: 2027-06-30
+- rule: repeated_block

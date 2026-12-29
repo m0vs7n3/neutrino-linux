@@ -4,6 +4,7 @@ from __future__ import annotations
 import contextlib
 import http.client
 import json
+import os
 import re
 import socket
 import sys
@@ -41,7 +42,7 @@ def tok_ids(a, b=None) -> list[int]:
 
 
 def text_seq(a, b=None) -> list[int]:
-    return tok_ids(a) if b is None else tok_ids(a, b) + [END_MESSAGE, EOS]
+    return (tok_ids(a) if b is None else tok_ids(a, b)) + [END_MESSAGE, EOS]
 
 
 class FakeEngine:
@@ -376,3 +377,68 @@ def fake_server(tok=None, *, engine=None, engine_kwargs: dict | None = None, gen
         except Exception:
             pass
         thread.join(timeout=3.0)
+
+ENV_KEYS = ("NEUTRINO_CONFIG", "NEUTRINO_PORT", "NEUTRINO_HOST", "NEUTRINO_API_KEY",
+            "NEUTRINO_WEIGHTS", "NEUTRINO_LIB")
+
+
+def clean_env(extra: dict | None = None) -> dict:
+    env = {
+        k: v for k, v in os.environ.items()
+        if not k.startswith("NEUTRINO_") and k not in ("PYTHONPATH", "PYTHONHOME")
+    }
+    env["PYTHONUNBUFFERED"] = "1"
+    if extra:
+        env.update(extra)
+    return env
+
+
+@contextlib.contextmanager
+def patched_env(values: dict[str, str | None]):
+    keys = set(ENV_KEYS) | set(values.keys())
+    saved = {k: os.environ.get(k) for k in keys}
+    try:
+        for k in ENV_KEYS:
+            os.environ.pop(k, None)
+        for k, v in values.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        yield
+    finally:
+        for k, v in saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+def sse_json_chunks(raw: bytes) -> list[dict]:
+    payloads = sse_payloads(raw)
+    if not payloads:
+        raise AssertionError("SSE stream has no data payloads")
+    if payloads[-1] != "[DONE]":
+        raise AssertionError(f"SSE stream missing trailing [DONE]: got {payloads[-1]!r}")
+    body = payloads[:-1]
+    if "[DONE]" in body:
+        raise AssertionError("SSE stream contains mid-stream [DONE]")
+    return [json.loads(x) for x in body]
+
+
+def chat_sse_summary(raw: bytes):
+    content = ""
+    reasoning = ""
+    tool_deltas = []
+    finish = None
+    for c in sse_json_chunks(raw):
+        choices = c.get("choices") or []
+        if not choices:
+            continue
+        ch = choices[0]
+        if ch.get("finish_reason"):
+            finish = ch["finish_reason"]
+        d = ch.get("delta") or {}
+        content += d.get("content", "")
+        reasoning += d.get("reasoning_content", "")
+        tool_deltas.extend(d.get("tool_calls", []))
+    return content, reasoning, tool_deltas, finish

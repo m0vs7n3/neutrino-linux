@@ -104,8 +104,6 @@ class NativeEngine:
         L.n2_reset.argtypes = [ctypes.c_void_p]
         L.n2_pos.argtypes = [ctypes.c_void_p]
         L.n2_pos.restype = ctypes.c_uint32
-        L.n2_kv_bytes.argtypes = [ctypes.c_void_p]
-        L.n2_kv_bytes.restype = ctypes.c_uint64
         L.n2_step.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.POINTER(ctypes.c_float)]
         L.n2_step.restype = ctypes.c_int
         L.n2_last_error.argtypes = [ctypes.c_void_p]
@@ -116,8 +114,6 @@ class NativeEngine:
         L.n2_restore_state.restype = ctypes.c_int
         L.n2_has_saved_state.argtypes = [ctypes.c_void_p]
         L.n2_has_saved_state.restype = ctypes.c_int
-        L.n2_saved_pos.argtypes = [ctypes.c_void_p]
-        L.n2_saved_pos.restype = ctypes.c_uint32
         err = ctypes.create_string_buffer(512)
         mode = {"cpu": 0, "vulkan": 1, "auto": 2}.get(str(backend).lower())
         if mode is None:
@@ -449,22 +445,34 @@ def _parse_tool_payload(payload: str) -> Optional[dict]:
     obj = None
     for cut in range(0, min(6, len(payload)) + 1):
         try:
-            obj = json.loads(payload[: len(payload) - cut] if cut else payload)
+            obj = json.loads(
+                payload[: len(payload) - cut] if cut else payload,
+                parse_constant=_reject_json_constant,
+            )
             break
         except Exception:
             continue
     if not isinstance(obj, dict):
         return None
-    name = obj.get("name") or obj.get("tool") or ""
-    args = obj.get("args", obj.get("arguments", {}))
+    name = obj.get("name") or obj.get("tool")
+    if not isinstance(name, str) or not name.strip():
+        return None
+    args = obj.get("args")
+    if args is None:
+        args = obj.get("arguments")
+    if args is None:
+        args = {}
     if isinstance(args, str):
         args_s = args
     else:
-        args_s = json.dumps(args, separators=(",", ":"), ensure_ascii=False)
+        try:
+            args_s = json.dumps(args, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+        except ValueError:
+            return None
     return {
         "id": "call_" + uuid.uuid4().hex[:24],
         "type": "function",
-        "function": {"name": str(name), "arguments": args_s},
+        "function": {"name": name.strip(), "arguments": args_s},
     }
 
 
@@ -515,8 +523,10 @@ class IncrementalParser:
 
     def _handle_marker(self, tag: str, events: list) -> None:
         if tag == "<|content_thinking|>":
+            self._flush_tool(events)
             self.mode = "think"
         elif tag == "<|content_text|>":
+            self._flush_tool(events)
             self.mode = "text"
         elif tag in ("<|content_invoke_tool_json|>", "<|content_invoke_tool_text|>"):
             self._flush_tool(events)
@@ -526,7 +536,9 @@ class IncrementalParser:
                      "<|message_tool|>", "<|end_message|>"):
             self._flush_tool(events)
             self.mode = "header"
-        # <|content_model_end_sampling|>, <|end_turn|>, <|unused_200011|>: no-op
+        elif tag == "<|content_model_end_sampling|>":
+            self._flush_tool(events)
+        # <|end_turn|>, <|unused_200011|>: no-op
 
     def feed(self, text: str) -> list:
         events: list = []
@@ -1177,6 +1189,23 @@ def _validate_n(req: dict) -> None:
             raise APIError(400, "only n=1 is supported", param="n")
 
 
+def _validate_stop_stream(req: dict):
+    return validate_stop(req.get("stop")), _validate_stream(req), _validate_stream_options(req)
+
+
+def _gen_fields(max_tokens: int, temp: float, top_p: float, seed, stop, stream: bool,
+                include_usage: bool) -> dict:
+    return {
+        "max_tokens": max_tokens,
+        "temperature": temp,
+        "top_p": top_p,
+        "seed": seed,
+        "stop": stop,
+        "stream": stream,
+        "include_usage": include_usage,
+    }
+
+
 def validate_tools(tools: Any, tool_choice: Any) -> tuple[Optional[list], Optional[Any]]:
     tool_names: set[str] = set()
     if tools is not None:
@@ -1292,9 +1321,7 @@ def validate_chat_request(req: dict, *, default_effort: Any = "medium",
                            param="thinking_budget")
         thinking_budget = int(thinking_budget)
     tools, tool_choice = validate_tools(req.get("tools"), req.get("tool_choice"))
-    stop = validate_stop(req.get("stop"))
-    stream = _validate_stream(req)
-    include_usage = _validate_stream_options(req)
+    stop, stream, include_usage = _validate_stop_stream(req)
     _validate_n(req)
     for pen in ("presence_penalty", "frequency_penalty"):
         if pen in req and req[pen] is not None:
@@ -1314,16 +1341,10 @@ def validate_chat_request(req: dict, *, default_effort: Any = "medium",
         "messages": messages,
         "effort": effort,
         "enable_thinking": enable_thinking,
-        "max_tokens": max_tokens,
-        "temperature": temp,
-        "top_p": top_p,
-        "seed": seed,
         "tools": tools,
         "tool_choice": tool_choice,
         "thinking_budget": thinking_budget,
-        "stop": stop,
-        "stream": stream,
-        "include_usage": include_usage,
+        **_gen_fields(max_tokens, temp, top_p, seed, stop, stream, include_usage),
     }
 
 
@@ -1349,19 +1370,9 @@ def validate_completions_request(req: dict, *, default_max_tokens: int = 16,
     max_tokens = _validate_max_tokens(req, default_max_tokens, max_tokens_ceiling)
     temp, top_p = _validate_sampling(req)
     seed = validate_seed(req.get("seed"))
-    stop = validate_stop(req.get("stop"))
-    stream = _validate_stream(req)
-    include_usage = _validate_stream_options(req)
-    return {
-        "prompt": prompt,
-        "max_tokens": max_tokens,
-        "temperature": temp,
-        "top_p": top_p,
-        "seed": seed,
-        "stop": stop,
-        "stream": stream,
-        "include_usage": include_usage,
-    }
+    stop, stream, include_usage = _validate_stop_stream(req)
+    return {"prompt": prompt,
+            **_gen_fields(max_tokens, temp, top_p, seed, stop, stream, include_usage)}
 
 
 def validate_responses_request(req: dict, *, default_effort: Any = "medium",
@@ -1980,11 +1991,15 @@ class NeutrinoHandler(BaseHTTPRequestHandler):
             self.close_connection = True
         except Exception:
             traceback.print_exc(file=sys.stderr)
-            self.server.metrics.record_error("internal_error")
             # Stop taking new work before the client can observe the 500.
             self._shutdown_if_failed()
-            self._respond_or_close(APIError(
-                500, "internal server error", "server_error", code="internal_error"))
+            if not self._headers_started:
+                self._respond_or_close(APIError(
+                    500, "internal server error", "server_error", code="internal_error"))
+            else:
+                self.server.metrics.record_error("internal_error")
+                self._extra["error_code"] = "internal_error"
+                self.close_connection = True
         finally:
             status = self._status or (499 if self._client_gone else 500)
             try:
@@ -2351,6 +2366,15 @@ class NeutrinoHandler(BaseHTTPRequestHandler):
         ev = self._cancel_event
         return lambda: ev.is_set() or srv.shutdown_event.is_set()
 
+    def _parse_chat_body(self, validator):
+        srv = self.server
+        req = self._read_json()
+        parsed = validator(
+            req, default_effort=srv.default_effort,
+            default_max_tokens=srv.default_max_tokens,
+            max_tokens_ceiling=srv.max_new_ceiling)
+        return srv, req, parsed, self._encode_chat_prompt(parsed)
+
     def _generate_chat_stream(self, srv, parsed: dict, prompt_override):
         return srv.gen.generate_stream(
             parsed["messages"], reasoning_effort=parsed["effort"],
@@ -2419,12 +2443,14 @@ class NeutrinoHandler(BaseHTTPRequestHandler):
             self._extra["cancelled"] = True
             self.server.metrics.record_cancel()
             self._cancel_event.set()
-        except Exception as e:
+        except Exception:
+            traceback.print_exc(file=sys.stderr)
+            self._shutdown_if_failed()
             if not self._client_gone:
                 self.server.metrics.record_error("generation_failed")
                 self._extra["error_code"] = "generation_failed"
                 self._sse_send({"error": {
-                    "message": f"generation failed: {e}", "type": "server_error",
+                    "message": "generation failed", "type": "server_error",
                     "param": None, "code": "generation_failed",
                 }})
                 self._sse_done()
@@ -2480,13 +2506,7 @@ class NeutrinoHandler(BaseHTTPRequestHandler):
 
     # ---- /v1/chat/completions ------------------------------------------------
     def _chat_completions(self):
-        req = self._read_json()
-        srv = self.server
-        parsed = validate_chat_request(
-            req, default_effort=srv.default_effort,
-            default_max_tokens=srv.default_max_tokens,
-            max_tokens_ceiling=srv.max_new_ceiling)
-        prompt_override = self._encode_chat_prompt(parsed)
+        srv, _, parsed, prompt_override = self._parse_chat_body(validate_chat_request)
         self._extra["stream"] = parsed["stream"]
         cid = "chatcmpl-" + uuid.uuid4().hex[:24]
         created = int(time.time())
@@ -2673,13 +2693,7 @@ class NeutrinoHandler(BaseHTTPRequestHandler):
 
     # ---- /v1/responses (minimal, non-streaming) ------------------------------
     def _responses(self):
-        req = self._read_json()
-        srv = self.server
-        parsed = validate_responses_request(
-            req, default_effort=srv.default_effort,
-            default_max_tokens=srv.default_max_tokens,
-            max_tokens_ceiling=srv.max_new_ceiling)
-        prompt_override = self._encode_chat_prompt(parsed)
+        srv, req, parsed, prompt_override = self._parse_chat_body(validate_responses_request)
         self._extra["stream"] = False
         rid = "resp_" + uuid.uuid4().hex[:24]
         created = int(time.time())

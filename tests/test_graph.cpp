@@ -11,14 +11,10 @@
 #include "engine_cpu.hpp"
 #include "fv51_weights.hpp"
 #include "vulkan_backend.hpp"
+#include "test_math.hpp"
 
 using namespace n2;
 
-static double cos_sim(const float* a, const float* b, size_t n) {
-  double dot = 0, na = 0, nb = 0;
-  for (size_t i = 0; i < n; ++i) { dot += double(a[i]) * b[i]; na += double(a[i]) * a[i]; nb += double(b[i]) * b[i]; }
-  return dot / (std::sqrt(na) * std::sqrt(nb) + 1e-30);
-}
 
 int main(int argc, char** argv) {
   const char* env_w = std::getenv("NEUTRINO_WEIGHTS");
