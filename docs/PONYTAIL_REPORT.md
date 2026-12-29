@@ -3,8 +3,8 @@
 ## Provenance and method
 
 - Scope: git-tracked hand-written source and documentation in this repository.
-  W0 reference commit `f43e41b`; final source-polish commit `e78b3c4` (later
-  docs/CI-only commits do not change source counts).
+  W0 reference commit `f43e41b`; final source commit `79f7196` on `polish/C2`
+  (C2 follow-up to `e78b3c4`; docs-only commits do not change source counts).
 - LOC definition: physical lines in git-tracked `.blood`, `.c`, `.h`, `.cpp`,
   `.hpp`, `.m`, `.mm`, `.metal`, `.cu`, `.cuh`, `.comp`, `.inc`, `.glsl`, `.py`,
   `.sh` files plus `Makefile` and `CMakeLists.txt`, excluding generated,
@@ -27,20 +27,20 @@
 
 | Metric | W0 | Final |
 |---|---:|---:|
-| Hand-written LOC | 17,710 LOC | 17,089 LOC |
-| Hand-written LOC incl. scanner (72 files, final tree) | 17,710 LOC | 17,690 LOC (0.11% saved — gap 2,636 LOC) |
-| Source files | 68 | 71 |
+| Hand-written LOC | 17,710 LOC | 17,033 LOC |
+| Hand-written LOC incl. scanner (73 files, final tree) | 17,710 LOC | 17,634 LOC (0.43% saved — gap 2,580 LOC) |
+| Source files | 68 | 72 |
 | README lines | 768 lines | 215 lines |
-| All Markdown lines | 3,534 lines | 2,678 lines |
-| Duplicate function groups / raw repeated-body lines | 6 / 27 | 3 / 9 |
-| Repeated 5-line windows / upper duplicate lines | 104 / 1,650 | 46 / 550 |
+| All Markdown lines | 3,534 lines | 2,768 lines |
+| Duplicate function groups / raw repeated-body lines | 6 / 27 | 1 / 3 |
+| Repeated 5-line windows / upper duplicate lines | 104 / 1,650 | 43 / 520 |
 | Dead private symbols | 0 | 0 |
-| Documentation duplicate lines / paragraphs | 8 / 0 | 7 / 0 |
-| Comment/LOC ratio | 3.4 percent | 3.5 percent |
+| Documentation duplicate lines / paragraphs | 8 / 0 | 2 / 0 |
+| Comment/LOC ratio | 3.4 percent | 3.4 percent |
 
-Saved 621 LOC (3.51% of baseline). **GAP against the target**: 2,035 LOC above
+Saved 677 LOC (3.82% of baseline). **GAP against the target**: 1,979 LOC above
 the 15 percent target. Including the mandated 601-LOC audit scanner, the final
-tree is 17,690 LOC (0.11% saved), 2,636 LOC above target. The repository is
+tree is 17,634 LOC (0.43% saved), 2,580 LOC above target. The repository is
 honest about this gap; it is not a claimed success.
 
 Verification evidence retained: 391 offline checks in the deep regression suite
@@ -50,14 +50,14 @@ removed to manufacture line-count savings.
 
 ## Largest final files (W0 -> final)
 
-- `tools/neutrino.py`: 3,283 -> 3,134 LOC — single-file CLI/tokenizer/parser,
+- `tools/neutrino.py`: 3,283 -> 3,130 LOC — single-file CLI/tokenizer/parser,
   validation, OpenAI-compatible HTTP/SSE server and config (intentional for the
   self-contained installer layout).
-- `src/vulkan_backend.cpp`: 2,074 -> 2,046 LOC — Vulkan device/pipeline/graph and
+- `src/vulkan_backend.cpp`: 2,074 -> 2,040 LOC — Vulkan device/pipeline/graph and
   fallback state in one translation unit.
-- `tests/test_harness.py`: 1,851 -> 1,737 LOC — fake-engine API/CLI and HTTP
+- `tests/test_harness.py`: 1,851 -> 1,694 LOC — fake-engine API/CLI and HTTP
   regression suite with a stable JSON report schema.
-- `tests/test_deep.py`: 1,927 -> 1,587 LOC — offline regression and security
+- `tests/test_deep.py`: 1,927 -> 1,577 LOC — offline regression and security
   scenarios.
 - `src/kernels_cpu.cpp`: 913 -> 909 LOC — CPU NEON/scalar quantization kernels.
 
@@ -66,19 +66,20 @@ The four files above the 1,500-line review threshold are justified in
 
 ## Accepted changes, remaining cuts and rejected cuts
 
-- Accepted: production path deduplication in Vulkan/FFI/CPU Python plumbing,
-  shared offline test helpers (`tests/test_support.py`), README condensation
-  and stale-doc fixes, allowlist/rationale updates, and shared GLSL helpers
-  (`common.glsl`/`load16.glsl`) with macro/helper/template deduplication across
-  shader files.
-- Remaining safe mechanical cuts (shared request/env/test helpers, duplicate
-  `slot_to_phys`/`cos_sim`/`reduce128`, small shader macro collapse) are worth
-  under 110 LOC in total and do not close the gap; they are optional follow-ups.
+- Accepted in C2 (`79f7196`): `g_head_t3.comp` `HEAD4` macro collapse (SPIR-V
+  canonical-equivalent), shared `slot_to_phys`/`cos_sim` helpers, shared
+  SSE/env helpers in `tests/test_support.py`, and shared validation/response
+  and chat-prelude helpers in `tools/neutrino.py`; earlier production path
+  deduplication, test helper consolidation, README condensation, stale-doc
+  fixes, allowlist/rationale updates, and shared GLSL helpers
+  (`common.glsl`/`load16.glsl`) remain included.
+- No further safe mechanical cuts of material size remain; see
+  [`docs/KNOWN_LIMITS.md`](KNOWN_LIMITS.md) for the gap statement.
 - Rejected: data-driving or compressing the offline test assertions to cut lines
   (coverage loss); converting shader unrolling to runtime loops/arrays (GPU
   register/performance risk); removing compatibility wrappers, docs or benchmark
   data; excluding `.glsl` helper templates from canonical LOC; and any
   weight-format or parity-output change.
-- Honest gap: closing 2,035 LOC would require rewriting dense assertion suites
+- Honest gap: closing 1,979 LOC would require rewriting dense assertion suites
   or code-golfing production code, which was rejected under the no-test-loss
   constraint.

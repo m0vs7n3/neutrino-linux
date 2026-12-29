@@ -61,7 +61,7 @@ Architecture: `Inkling2LoopForConditionalGeneration` (text backbone; ~26.4B para
 
 ### Exact 48-Pass Execution & State-Slot Schedule
 
-Each pass owns an independent **KV cache slot** (`0..47`) and independent **3-tap sconv state buffers** (`k_sconv[1024×3]`, `v_sconv[1024×3]`, `post_attn_sconv[2304×3]`, `post_mlp_sconv[2304×3]`).
+Each pass owns an independent **KV cache slot** (`0..47`) and independent **3-tap sconv state buffers** (`k_sconv[1024*3]`, `v_sconv[1024*3]`, `post_attn_sconv[2304*3]`, `post_mlp_sconv[2304*3]`).
 
 1. **Embed**: `partial = decode_embed_and_norm(tok_id)`, `n_blocks = 0`.
 2. **Pre-loop (`phys = 0..5`)**: run with `kv_slot = phys`, `has_mg = false`.

@@ -1,0 +1,74 @@
+# Known limits and code-size gap — neutrino-linux
+
+This file records the honest limits of the C2 tree. It is intentionally short;
+details and evidence live in the linked documents.
+
+## 1. Code-size target gap
+
+Scope and reproduction: product/tooling hand-written source (git-tracked code
+extensions plus `Makefile`/`CMakeLists.txt`, excluding generated/vendor/assets/
+results/models trees) is counted with the same method documented in
+[`docs/PONYTAIL_REPORT.md`](PONYTAIL_REPORT.md), with machine-readable values in
+[`docs/stats/ponytail_metrics.json`](stats/ponytail_metrics.json).
+
+- W0 baseline: `17,710 LOC` (commit `f43e41b`).
+- Final product-source: `17,033 LOC` in `72` files.
+- Saved: `677 LOC` (`3.82%`); target is `15,054 LOC` (`-15%`), leaving a
+  `1,979 LOC` gap (unchanged target).
+- Including the mandated 601-LOC audit scanner (`tools/bullshit_scan.py`):
+  `17,634 LOC` in `73` files; `76 LOC` (`0.43%`) saved, `2,580 LOC` above the
+  target.
+- Target calculation reference: `15,054 LOC` is 85% of `17,710 LOC`.
+
+Safe cuts applied in the C2 pass (all verified behavior/test-preserving):
+
+- `src/shaders/g_head_t3.comp`: `HEAD4` macro collapse for repeated LUT/FMA
+  groups; `glslc -O` output is canonical-equivalent (identical non-constant
+  instructions and constant multiset; SPIR-V validated). `validate_shaders.sh`
+  passes.
+- Shared `slot_to_phys` in `src/kernels_cpu.hpp` (used by CPU engine and Vulkan
+  graph); shared `cos_sim` in `tests/test_math.hpp`.
+- `tests/test_support.py`: shared SSE chunk/summary helpers, environment
+  helpers (`clean_env`, `patched_env`) and HTTP helpers across `test_deep.py`,
+  `test_harness.py` and `test_server.py`; removed duplicated helper bodies.
+- `tools/neutrino.py`: shared validation/stream/field helpers, chat request
+  prelude helper, and response/body error plumbing.
+- Earlier C2 lineage (already in `7ca400c`): production/test helper dedupe,
+  README condensation, stale-doc/path cleanup, shared GLSL helpers and
+  macro/template dedupe.
+
+Why the remaining gap cannot be closed safely: the remaining bulk is the
+dense offline assertion suites (`tests/test_deep.py`, `tests/test_harness.py`,
+`tests/test_server.py`), explicit validation/HTTP hardening logic, the
+single-file frontend (`tools/neutrino.py`), and the full Vulkan graph/fallback
+implementation (`src/vulkan_backend.cpp`). Cutting further would mean deleting
+or merging distinct tests/assertions, data-driving/rewriting test scenarios,
+removing compatibility/fallback behavior, code-golfing production code, or
+weakening documented coverage. Those cuts were rejected under the no-test-loss,
+no-behavior-change constraint.
+
+## 2. Other honest limits (details linked, not duplicated)
+
+- **Speculative decoding is unimplemented.** `Neutrino-2-Draft` notes only in
+  [`docs/draft_head.md`](draft_head.md); `spec_active` is always false. See
+  [`docs/architecture.md`](architecture.md) and
+  [`docs/verification.md`](verification.md).
+- **No exact Fermion `k4v2`/`k3v2` bitstream compatibility.** Runtime uses the
+  simplified per-token K4/V2 format in [`docs/compressed_kv.md`](compressed_kv.md).
+- **Long-context evidence** is position-stepped kernel checks plus a real 8K
+  needle run, not full 16K–131K prefills; prefill is sequential. Evidence:
+  [`docs/verification.md`](verification.md) and
+  [`docs/benchmarks.json`](benchmarks.json).
+- **`/v1/responses` is non-streaming only**; tool calls are parsed, not forced
+  with constrained decoding; repetition stopping is heuristic. See
+  [`docs/api.md`](api.md).
+- **Single generation slot** behind a bounded queue; run only one model process
+  at a time on the reference memory budget. See
+  [`docs/troubleshooting.md`](troubleshooting.md).
+- **Weights are not redistributed**; the checkpoint is governed by the Fermion
+  Community License 1.1 ([`MODEL_LICENSE.md`](../MODEL_LICENSE.md),
+  [`NOTICE`](../NOTICE)).
+- **Historical Aurora firmware incident** and recovery guidance are documented
+  in [`docs/troubleshooting.md`](troubleshooting.md); final verification ran
+  cleanly after reboot per [`docs/verification.md`](verification.md).
+- Overall status and quickstart: [`README.md`](../README.md).
