@@ -3,8 +3,8 @@
 ## Provenance and method
 
 - Scope: git-tracked hand-written source and documentation in this repository.
-  W0 reference commit `f43e41b`; final source commit `79f7196` on `polish/C2`
-  (C2 follow-up to `e78b3c4`; docs-only commits do not change source counts).
+  W0 reference commit `f43e41b`; final source commit `f894db5` on `polish/C2`
+  (C2 follow-up to `79f7196`; docs-only commits do not change source counts).
 - LOC definition: physical lines in git-tracked `.blood`, `.c`, `.h`, `.cpp`,
   `.hpp`, `.m`, `.mm`, `.metal`, `.cu`, `.cuh`, `.comp`, `.inc`, `.glsl`, `.py`,
   `.sh` files plus `Makefile` and `CMakeLists.txt`, excluding generated,
@@ -12,7 +12,7 @@
   `models/`, `build/`, `.venv/`, `docs/blood-ref/`, `docs/upstream/`,
   `bench/results/`, `tests/expected/`, `tests/prompts/`).
 - Scanner scope: the mandated truth/hygiene gate `tools/bullshit_scan.py`
-  (601 LOC, 1 file) is counted separately. The primary table below is
+  (593 LOC, 1 file) is counted separately. The primary table below is
   product/tooling source at the source-polish commit excluding that audit tool;
   the scanner-inclusive row shows the complete final tree for transparency.
 - Duplicate/dead/documentation scan: git-tracked files at the same commits. Its
@@ -27,20 +27,20 @@
 
 | Metric | W0 | Final |
 |---|---:|---:|
-| Hand-written LOC | 17,710 LOC | 17,033 LOC |
-| Hand-written LOC incl. scanner (73 files, final tree) | 17,710 LOC | 17,634 LOC (0.43% saved — gap 2,580 LOC) |
+| Hand-written LOC | 17,710 LOC | 17,187 LOC |
+| Hand-written LOC incl. scanner (73 files, final tree) | 17,710 LOC | 17,780 LOC (-0.40% saved — gap 2,726 LOC) |
 | Source files | 68 | 72 |
 | README lines | 768 lines | 215 lines |
-| All Markdown lines | 3,534 lines | 2,768 lines |
+| All Markdown lines | 3,534 lines | 2,799 lines |
 | Duplicate function groups / raw repeated-body lines | 6 / 27 | 1 / 3 |
 | Repeated 5-line windows / upper duplicate lines | 104 / 1,650 | 43 / 520 |
 | Dead private symbols | 0 | 0 |
 | Documentation duplicate lines / paragraphs | 8 / 0 | 2 / 0 |
 | Comment/LOC ratio | 3.4 percent | 3.4 percent |
 
-Saved 677 LOC (3.82% of baseline). **GAP against the target**: 1,979 LOC above
-the 15 percent target. Including the mandated 601-LOC audit scanner, the final
-tree is 17,634 LOC (0.43% saved), 2,580 LOC above target. The repository is
+Saved 523 LOC (2.95% of baseline). **GAP against the target**: 2,133 LOC above
+the 15 percent target. Including the mandated 593-LOC audit scanner, the final
+tree is 17,780 LOC (-0.40% saved), 2,726 LOC above target. The repository is
 honest about this gap; it is not a claimed success.
 
 Verification evidence retained: 391 offline checks in the deep regression suite
@@ -80,6 +80,6 @@ The four files above the 1,500-line review threshold are justified in
   register/performance risk); removing compatibility wrappers, docs or benchmark
   data; excluding `.glsl` helper templates from canonical LOC; and any
   weight-format or parity-output change.
-- Honest gap: closing 1,979 LOC would require rewriting dense assertion suites
+- Honest gap: closing 2,133 LOC would require rewriting dense assertion suites
   or code-golfing production code, which was rejected under the no-test-loss
   constraint.
