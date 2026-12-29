@@ -22,7 +22,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "tools" / "neutrino.py"
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_support import FakeEngine, http_request as request, json_request  # noqa: E402
+from test_support import (  # noqa: E402
+    FakeEngine, chat_sse_summary, clean_env, http_request as request, json_request,
+)
 SLOW_TIMEOUT = float(os.environ.get("NEUTRINO_TEST_TIMEOUT", "240"))
 SKIP_SLOW = os.environ.get("NEUTRINO_SKIP_SLOW", "") in ("1", "true", "yes")
 
@@ -33,15 +35,6 @@ def free_port() -> int:
     port = s.getsockname()[1]
     s.close()
     return port
-
-
-def clean_env() -> dict:
-    env = dict(os.environ)
-    for k in ("NEUTRINO_API_KEY", "NEUTRINO_PORT", "NEUTRINO_HOST",
-              "NEUTRINO_CONFIG", "NEUTRINO_WEIGHTS", "NEUTRINO_LIB"):
-        env.pop(k, None)
-    env["PYTHONUNBUFFERED"] = "1"
-    return env
 
 
 class ServerHandle:
@@ -636,18 +629,7 @@ class FeatureTests(unittest.TestCase):
         conn.close()
         self.assertEqual(resp.status, 200)
         self.assertEqual(lines[-1], "data: [DONE]")
-        chunks = [json.loads(x[len("data: "):]) for x in lines[:-1]]
-        tool_deltas = []
-        finish = None
-        for c in chunks:
-            if not c.get("choices"):
-                continue
-            ch = c["choices"][0]
-            if ch.get("finish_reason"):
-                finish = ch["finish_reason"]
-            d = ch.get("delta", {})
-            if d.get("tool_calls"):
-                tool_deltas.extend(d["tool_calls"])
+        _, _, tool_deltas, finish = chat_sse_summary(("\n".join(lines) + "\n").encode())
         self.assertEqual(finish, "tool_calls")
         self.assertEqual(len(tool_deltas), 1)
         self.assertEqual(tool_deltas[0]["index"], 0)
@@ -668,16 +650,7 @@ class FeatureTests(unittest.TestCase):
         self.assertEqual(status, 200)
         lines = [ln for ln in data.decode().splitlines() if ln.startswith("data: ")]
         self.assertEqual(lines[-1], "data: [DONE]")
-        chunks = [json.loads(x[len("data: "):]) for x in lines[:-1]]
-        content = ""
-        finish = None
-        for c in chunks:
-            if not c.get("choices"):
-                continue
-            ch = c["choices"][0]
-            if ch.get("finish_reason"):
-                finish = ch["finish_reason"]
-            content += ch.get("delta", {}).get("content", "")
+        content, _, _, finish = chat_sse_summary(data)
         self.assertEqual(content, "Hel")
         self.assertEqual(finish, "stop")
         self.assertNotIn("lo w", data.decode())

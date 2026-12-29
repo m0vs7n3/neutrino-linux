@@ -47,6 +47,12 @@ class ThreadPool {
 void fwht_inplace(float* x, uint32_t n);
 // Local KV ring slot (reference uses capacity sliding_window_size + 128 = 1152).
 uint32_t local_kv_slot(uint32_t pos);
+// Map logical pass slot (48 passes) to physical layer id.
+inline uint32_t slot_to_phys(uint32_t slot) {
+  if (slot < 24) return slot;
+  if (slot < 36) return slot - 24 + 6;
+  return slot - 36 + 6;
+}
 // Global-layer log scaling applied to Q and relative-bias vectors.
 float global_log_scale(uint32_t pos, float floor_n, float alpha);
 void rmsnorm(const float* x, const float* w, uint32_t n, float eps, float* out);

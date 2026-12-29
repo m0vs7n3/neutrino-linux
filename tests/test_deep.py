@@ -110,7 +110,7 @@ from test_support import (  # noqa: E402
     CONTENT_TEXT, END_MESSAGE, EOS, THINKING, TOOL_JSON,
     Conn, FakeEngine, NaNEngine, Response, SnapshotFakeEngine,
     build_request, default_tok, fake_server, is_error, json_request,
-    raw_exchange, raw_json, statuses, text_seq, tok_ids,
+    patched_env, raw_exchange, raw_json, statuses, text_seq, tok_ids,
 )
 
 HI = {"messages": [{"role": "user", "content": "hi"}]}
@@ -605,11 +605,7 @@ def section_http_hardening(t: T) -> None:
     with tempfile.TemporaryDirectory(prefix="n2-deep-cfg-") as td:
         cfg = Path(td) / "config.toml"
         cfg.write_text('allowed_hosts = ["one.test", "two.test"]\ncors_origin = "*"\n', encoding="utf-8")
-        old = {k: os.environ.get(k) for k in ("NEUTRINO_CONFIG", "NEUTRINO_HOST", "NEUTRINO_PORT")}
-        try:
-            for k in old:
-                os.environ.pop(k, None)
-            os.environ["NEUTRINO_CONFIG"] = str(cfg)
+        with patched_env({"NEUTRINO_CONFIG": str(cfg)}):
             import argparse
             ns = argparse.Namespace(config=None, cmd="serve")
             nv.resolve_settings(ns)
@@ -621,12 +617,6 @@ def section_http_hardening(t: T) -> None:
             cfg.write_text('allowed_hosts = "not-a-list"\n', encoding="utf-8")
             ns3 = argparse.Namespace(config=None, cmd="serve")
             t.raises("config rejects non-list allowed_hosts", lambda: nv.resolve_settings(ns3), nv.ConfigError)
-        finally:
-            for k, v in old.items():
-                if v is None:
-                    os.environ.pop(k, None)
-                else:
-                    os.environ[k] = v
 
     # ---------- unread body, keep-alive, smuggling, chunked ----------
     with fake_server(max_body_bytes=1024, client_timeout=2.0) as (srv, eng):

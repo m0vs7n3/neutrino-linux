@@ -1177,6 +1177,23 @@ def _validate_n(req: dict) -> None:
             raise APIError(400, "only n=1 is supported", param="n")
 
 
+def _validate_stop_stream(req: dict):
+    return validate_stop(req.get("stop")), _validate_stream(req), _validate_stream_options(req)
+
+
+def _gen_fields(max_tokens: int, temp: float, top_p: float, seed, stop, stream: bool,
+                include_usage: bool) -> dict:
+    return {
+        "max_tokens": max_tokens,
+        "temperature": temp,
+        "top_p": top_p,
+        "seed": seed,
+        "stop": stop,
+        "stream": stream,
+        "include_usage": include_usage,
+    }
+
+
 def validate_tools(tools: Any, tool_choice: Any) -> tuple[Optional[list], Optional[Any]]:
     tool_names: set[str] = set()
     if tools is not None:
@@ -1292,9 +1309,7 @@ def validate_chat_request(req: dict, *, default_effort: Any = "medium",
                            param="thinking_budget")
         thinking_budget = int(thinking_budget)
     tools, tool_choice = validate_tools(req.get("tools"), req.get("tool_choice"))
-    stop = validate_stop(req.get("stop"))
-    stream = _validate_stream(req)
-    include_usage = _validate_stream_options(req)
+    stop, stream, include_usage = _validate_stop_stream(req)
     _validate_n(req)
     for pen in ("presence_penalty", "frequency_penalty"):
         if pen in req and req[pen] is not None:
@@ -1314,16 +1329,10 @@ def validate_chat_request(req: dict, *, default_effort: Any = "medium",
         "messages": messages,
         "effort": effort,
         "enable_thinking": enable_thinking,
-        "max_tokens": max_tokens,
-        "temperature": temp,
-        "top_p": top_p,
-        "seed": seed,
         "tools": tools,
         "tool_choice": tool_choice,
         "thinking_budget": thinking_budget,
-        "stop": stop,
-        "stream": stream,
-        "include_usage": include_usage,
+        **_gen_fields(max_tokens, temp, top_p, seed, stop, stream, include_usage),
     }
 
 
@@ -1349,19 +1358,9 @@ def validate_completions_request(req: dict, *, default_max_tokens: int = 16,
     max_tokens = _validate_max_tokens(req, default_max_tokens, max_tokens_ceiling)
     temp, top_p = _validate_sampling(req)
     seed = validate_seed(req.get("seed"))
-    stop = validate_stop(req.get("stop"))
-    stream = _validate_stream(req)
-    include_usage = _validate_stream_options(req)
-    return {
-        "prompt": prompt,
-        "max_tokens": max_tokens,
-        "temperature": temp,
-        "top_p": top_p,
-        "seed": seed,
-        "stop": stop,
-        "stream": stream,
-        "include_usage": include_usage,
-    }
+    stop, stream, include_usage = _validate_stop_stream(req)
+    return {"prompt": prompt,
+            **_gen_fields(max_tokens, temp, top_p, seed, stop, stream, include_usage)}
 
 
 def validate_responses_request(req: dict, *, default_effort: Any = "medium",
@@ -2351,6 +2350,15 @@ class NeutrinoHandler(BaseHTTPRequestHandler):
         ev = self._cancel_event
         return lambda: ev.is_set() or srv.shutdown_event.is_set()
 
+    def _parse_chat_body(self, validator):
+        srv = self.server
+        req = self._read_json()
+        parsed = validator(
+            req, default_effort=srv.default_effort,
+            default_max_tokens=srv.default_max_tokens,
+            max_tokens_ceiling=srv.max_new_ceiling)
+        return srv, req, parsed, self._encode_chat_prompt(parsed)
+
     def _generate_chat_stream(self, srv, parsed: dict, prompt_override):
         return srv.gen.generate_stream(
             parsed["messages"], reasoning_effort=parsed["effort"],
@@ -2480,13 +2488,7 @@ class NeutrinoHandler(BaseHTTPRequestHandler):
 
     # ---- /v1/chat/completions ------------------------------------------------
     def _chat_completions(self):
-        req = self._read_json()
-        srv = self.server
-        parsed = validate_chat_request(
-            req, default_effort=srv.default_effort,
-            default_max_tokens=srv.default_max_tokens,
-            max_tokens_ceiling=srv.max_new_ceiling)
-        prompt_override = self._encode_chat_prompt(parsed)
+        srv, _, parsed, prompt_override = self._parse_chat_body(validate_chat_request)
         self._extra["stream"] = parsed["stream"]
         cid = "chatcmpl-" + uuid.uuid4().hex[:24]
         created = int(time.time())
@@ -2673,13 +2675,7 @@ class NeutrinoHandler(BaseHTTPRequestHandler):
 
     # ---- /v1/responses (minimal, non-streaming) ------------------------------
     def _responses(self):
-        req = self._read_json()
-        srv = self.server
-        parsed = validate_responses_request(
-            req, default_effort=srv.default_effort,
-            default_max_tokens=srv.default_max_tokens,
-            max_tokens_ceiling=srv.max_new_ceiling)
-        prompt_override = self._encode_chat_prompt(parsed)
+        srv, req, parsed, prompt_override = self._parse_chat_body(validate_responses_request)
         self._extra["stream"] = False
         rid = "resp_" + uuid.uuid4().hex[:24]
         created = int(time.time())

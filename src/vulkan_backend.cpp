@@ -936,12 +936,6 @@ struct VulkanBackend::Impl {
     bool hold_barrier = false;
     bool compress_kv = true;
 
-    static uint32_t slot_to_phys(uint32_t slot) {
-      if (slot < 24) return slot;
-      if (slot < 36) return slot - 24 + 6;
-      return slot - 36 + 6;
-    }
-
     VkPipeline make_pipe(const uint32_t* code, size_t bytes, std::string& err) {
       VkShaderModuleCreateInfo smci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
       smci.codeSize = bytes;

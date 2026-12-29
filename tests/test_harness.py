@@ -72,8 +72,9 @@ if str(TESTS) not in sys.path:
 import numpy as np  # noqa: E402
 import neutrino as nv  # noqa: E402
 from test_support import (  # noqa: E402
-    CONTENT_TEXT, END_MESSAGE, EOS, THINKING, TOOL_JSON, FakeEngine, http_request,
-    is_error_envelope, json_request, sse_payloads, text_seq, tok_ids, fake_server,
+    CONTENT_TEXT, END_MESSAGE, EOS, THINKING, TOOL_JSON, FakeEngine, chat_sse_summary,
+    clean_env, http_request, is_error_envelope, json_request, patched_env,
+    sse_json_chunks, sse_payloads, text_seq, tok_ids, fake_server,
 )
 
 PY = sys.executable
@@ -157,17 +158,6 @@ def run_suite(suite: Suite, fn) -> None:
         suite.status = "fail"
 
 
-def clean_env(extra: dict | None = None) -> dict:
-    env = {
-        k: v for k, v in os.environ.items()
-        if not k.startswith("NEUTRINO_") and k not in ("PYTHONPATH", "PYTHONHOME")
-    }
-    env["PYTHONUNBUFFERED"] = "1"
-    if extra:
-        env.update(extra)
-    return env
-
-
 def run_cmd(cmd: list[str], *, cwd: Path = ROOT, timeout: float = 120.0,
             env: dict | None = None) -> tuple[int, str, float]:
     t0 = time.perf_counter()
@@ -179,28 +169,6 @@ def run_cmd(cmd: list[str], *, cwd: Path = ROOT, timeout: float = 120.0,
     except subprocess.TimeoutExpired as e:
         out = e.stdout if isinstance(e.stdout, str) else ""
         return 124, out + f"\n[harness] TIMEOUT after {timeout}s", time.perf_counter() - t0
-
-
-@contextlib.contextmanager
-def patched_env(values: dict[str, str | None]):
-    keys = ["NEUTRINO_CONFIG", "NEUTRINO_PORT", "NEUTRINO_HOST", "NEUTRINO_API_KEY",
-            "NEUTRINO_WEIGHTS", "NEUTRINO_LIB"]
-    saved = {k: os.environ.get(k) for k in keys}
-    try:
-        for k in keys:
-            os.environ.pop(k, None)
-        for k, v in values.items():
-            if v is None:
-                os.environ.pop(k, None)
-            else:
-                os.environ[k] = v
-        yield
-    finally:
-        for k, v in saved.items():
-            if v is None:
-                os.environ.pop(k, None)
-            else:
-                os.environ[k] = v
 
 
 # ---------------------------------------------------------------------------
@@ -1004,7 +972,7 @@ def _suite_http_body(s: Suite) -> None:
         s.check("chat SSE every line data:", payloads is not None, raw[:300])
         if payloads:
             s.check_eq("chat SSE terminates with [DONE]", payloads[-1], "[DONE]")
-            chunks = [json.loads(x) for x in payloads[:-1]]
+            chunks = sse_json_chunks(raw)
             s.check("chat SSE chunks object",
                     all(c.get("object") == "chat.completion.chunk" for c in chunks), chunks[:2])
             s.check_eq("chat SSE first delta role", chunks[0]["choices"][0]["delta"].get("role"), "assistant")
@@ -1052,7 +1020,7 @@ def _suite_http_body(s: Suite) -> None:
             "max_tokens": 16, "temperature": 0, "stream": True,
         })
         payloads = sse_payloads(raw) or []
-        chunks = [json.loads(x) for x in payloads[:-1] if x != "[DONE]"]
+        chunks = sse_json_chunks(raw)
         s.check("chat SSE without include_usage has no empty choices chunk",
                 status == 200 and payloads and payloads[-1] == "[DONE]"
                 and all(c.get("choices") for c in chunks), [c.get("choices") for c in chunks])
@@ -1135,18 +1103,7 @@ def _suite_http_body(s: Suite) -> None:
         }
         fake.set_seq(tool_seq)
         status, _, raw = http_request(port, "POST", "/v1/chat/completions", obj=tool_payload)
-        payloads = sse_payloads(raw) or []
-        chunks = [json.loads(x) for x in payloads[:-1] if x != "[DONE]"]
-        tool_deltas = []
-        finish = None
-        for c in chunks:
-            if not c.get("choices"):
-                continue
-            ch = c["choices"][0]
-            if ch.get("finish_reason"):
-                finish = ch["finish_reason"]
-            for tc in ch.get("delta", {}).get("tool_calls", []):
-                tool_deltas.append(tc)
+        _, _, tool_deltas, finish = chat_sse_summary(raw)
         s.check("chat tool SSE finish tool_calls", finish == "tool_calls", finish)
         s.check("chat tool SSE delta shape",
                 len(tool_deltas) == 1 and tool_deltas[0]["index"] == 0

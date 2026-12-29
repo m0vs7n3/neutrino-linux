@@ -34,11 +34,6 @@ inline float sigmoidf(float x) {
   return e / (1.0f + e);
 }
 
-uint32_t slot_to_phys(uint32_t slot) {
-  if (slot < 24) return slot;                 // pre-loop 0..5, iter0 6..17, tail 18..23
-  if (slot < 36) return slot - 24 + 6;        // loop iter 1: 6..17
-  return slot - 36 + 6;                       // loop iter 2: 6..17
-}
 }  // namespace
 
 EngineCPU::EngineCPU() = default;
