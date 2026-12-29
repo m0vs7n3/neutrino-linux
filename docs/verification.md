@@ -101,15 +101,15 @@ e2e, all context floors, 8K needle) were run separately. No distinct check was s
 
 ## C2 follow-up dedupe pass (2026-12-29)
 
-Follow-up on branch `polish/C2` (code commit `79f7196`, based on `7ca400c`):
-`bash scripts/validate_shaders.sh` PASS; `test_kernels`, `test_frontend.py`,
-`test_fuzz.py`, `test_security.py`, `deep_test.sh` (391 passed, 0 failed),
-`test_harness.py` (6 passed, 0 failed, 3 skipped), and fast
-`NEUTRINO_SKIP_SLOW=1 tests/test_server.py` (16 tests OK, 2 skipped) PASS.
-`python3 tools/bullshit_scan.py . --check` exits 0 with findings=0 and
-suppressed=19. Final product-source hand-written LOC is 17,033 LOC (72 files),
-saved 677 LOC (3.82%) from 17,710 LOC W0, leaving 1,979 LOC above the 15%
-target 15,054 LOC; including the 601-LOC audit scanner the final tree is
-17,634 LOC (73 files; 0.43% saved; gap 2,580 LOC). Reproduced from
+Follow-up on branch `polish/C2` (code through `f894db5`, docs archive `fb93ac4`,
+based on `7ca400c`): `bash scripts/validate_shaders.sh` PASS; `test_kernels`,
+`test_frontend.py`, `test_fuzz.py`, `test_security.py`, `deep_test.sh`
+(391 passed, 0 failed), `test_harness.py` (6 passed, 0 failed, 3 skipped), and
+fast `NEUTRINO_SKIP_SLOW=1 tests/test_server.py` (16 tests OK, 2 skipped) PASS.
+`python3 tools/bullshit_scan.py . --check` exits 0 with findings=0. Final
+product-source hand-written LOC is 17,187 LOC (72 files), saved 523 LOC (2.95%)
+from 17,710 LOC W0, leaving 2,133 LOC above the 15% target 15,054 LOC;
+including the 593-LOC audit scanner the final tree is 17,780 LOC (73 files;
+-0.40% saved; gap 2,726 LOC). Reproduced from
 `docs/archive/PONYTAIL_REPORT.md` / `docs/stats/ponytail_metrics.json`; see
 `docs/KNOWN_LIMITS.md`.
