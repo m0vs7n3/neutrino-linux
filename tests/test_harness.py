@@ -807,10 +807,182 @@ def suite_adversarial(s: Suite) -> None:
     s.check("CLI serve --help lists serve flags", rc == 0 and all(f in out for f in flags),
             [f for f in flags if f not in out])
     with tempfile.TemporaryDirectory(prefix="neutrino-harness-cli-") as td:
+        tmp = Path(td)
         rc, out, _ = run_cmd([PY, str(TOOLS / "neutrino.py"), "serve",
-                              "--config", str(Path(td) / "nope.toml")], timeout=30)
+                              "--config", str(tmp / "nope.toml")], timeout=30)
         s.check("CLI missing config exits 2", rc == 2 and "config file not found" in out,
                 f"rc={rc} out={out[:300]!r}")
+
+        def run_proc(argv, env=None):
+            cmd = [str(a) for a in argv]
+            if cmd[0].endswith(".py"):
+                cmd.insert(0, PY)
+            proc = subprocess.run(cmd, cwd=str(ROOT), env=env or clean_env(),
+                                  text=True, capture_output=True, timeout=30)
+            return proc.returncode, proc.stdout, proc.stderr
+
+        missing_w = tmp / "missing.weights"
+        missing_l = tmp / "missing.so"
+        rc, out, err = run_proc(
+            [str(TOOLS / "neutrino.py"), "chat", "--lib", str(missing_l),
+             "--weights", str(missing_w), "hi"])
+        s.check("CLI missing lib exits 1 without traceback",
+                rc == 1 and "neutrino: error:" in err and "cannot load native library" in err
+                and "Traceback" not in err, f"rc={rc} err={err[:400]!r}")
+        rc, out, err = run_proc(
+            [str(TOOLS / "neutrino.py"), "chat", "--lib", str(missing_l),
+             "--weights", str(missing_w), "hi"], env=clean_env({"NEUTRINO_DEBUG": "1"}))
+        s.check("CLI NEUTRINO_DEBUG=1 shows traceback",
+                rc == 1 and "Traceback" in err, f"rc={rc} err={err[:300]!r}")
+        lib_so = ROOT / "build" / "libneutrino_ffi.so"
+        if lib_so.exists():
+            rc, out, err = run_proc(
+                [str(TOOLS / "neutrino.py"), "chat", "--lib", str(lib_so),
+                 "--weights", str(missing_w), "hi"])
+            s.check("CLI missing weights exits 1 without traceback",
+                    rc == 1 and "neutrino: error:" in err
+                    and "failed to create engine" in err and "Traceback" not in err,
+                    f"rc={rc} err={err[:400]!r}")
+
+        # --help must work without weights/lib and reflect runtime env/defaults
+        rc, out, err = run_proc(
+            [str(TOOLS / "neutrino.py"), "chat", "--help"],
+            env=clean_env({"NEUTRINO_WEIGHTS": str(missing_w), "NEUTRINO_LIB": str(missing_l)}))
+        s.check("CLI --help works with absent weights/lib and shows runtime weights",
+                rc == 0 and str(missing_w) in out and "--system" in out
+                and "NEUTRINO_ROOT" in out and "cors_origin" in out and not err,
+                f"rc={rc} out={out[:300]!r} err={err[:200]!r}")
+        fake_root = tmp / "fake-root"
+        rc, out, err = run_proc(
+            [str(TOOLS / "neutrino.py"), "chat", "--help"],
+            env=clean_env({"NEUTRINO_ROOT": str(fake_root)}))
+        expected_w = str(fake_root / "models" / "neutrino-2-mac.weights")
+        s.check("CLI --help weights default follows runtime NEUTRINO_ROOT",
+                rc == 0 and expected_w in out and str(ROOT / "models") not in out,
+                f"rc={rc} err={err[:200]!r} expected={expected_w!r}")
+
+        bad_w = tmp / "bad.weights"
+        bad_w.write_bytes(b"not a weights container")
+        rc, out, err = run_proc([str(TOOLS / "inspect_weights.py"), str(bad_w)])
+        s.check("inspect_weights bad file exits 2 without traceback",
+                rc == 2 and "ERROR:" in err and "Traceback" not in err,
+                f"rc={rc} err={err[:300]!r}")
+        rc, out, err = run_proc([str(TOOLS / "inspect_weights.py"), str(missing_w)])
+        s.check("inspect_weights missing file exits 2 cleanly",
+                rc == 2 and "file not found" in err and "Traceback" not in err,
+                f"rc={rc} err={err[:300]!r}")
+
+        # CLI message construction / identity handling
+        cli_msgs = nv.build_cli_messages("hi", "Be terse.")
+        s.check_eq("CLI --system prepends system message",
+                   cli_msgs, [{"role": "system", "content": "Be terse."},
+                              {"role": "user", "content": "hi"}])
+        s.check_eq("CLI messages without system are user-only",
+                   nv.build_cli_messages("hi"), [{"role": "user", "content": "hi"}])
+        default_render = tok.render(nv.build_cli_messages("hi"), reasoning_effort="none")
+        explicit_id = tok.render(
+            [{"role": "system", "content": nv.DEFAULT_IDENTITY},
+             {"role": "user", "content": "hi"}], reasoning_effort="none")
+        s.check_eq("chat default identity matches explicit bench identity",
+                   default_render, explicit_id)
+        custom_render = tok.render(nv.build_cli_messages("hi", "Be terse."), reasoning_effort="none")
+        s.check("custom system gets default identity prefix",
+                nv.DEFAULT_IDENTITY + "\n\nBe terse." in custom_render, custom_render[:200])
+        override_render = tok.render(
+            nv.build_cli_messages("hi", "You are Neutrino-2 acting as a pirate."),
+            reasoning_effort="none")
+        s.check("system mentioning Neutrino-2 is not rewritten",
+                "You are Neutrino-2 acting as a pirate." in override_render
+                and "a model by Fermion Research" not in override_render, override_render[:200])
+        s.check("resolve_cli_seed preserves explicit seed", nv.resolve_cli_seed(7) == 7)
+        auto_seed = nv.resolve_cli_seed(None)
+        s.check("resolve_cli_seed generates non-negative seed", 0 <= auto_seed < 2**63, auto_seed)
+
+        # chat/bench --json and seed surfacing with a fake generator
+        empty_cfg = tmp / "empty.toml"
+        empty_cfg.write_text("", encoding="utf-8")
+        orig_make = nv.make_generator
+
+        def fake_make_generator(args):
+            fe = FakeEngine()
+            fe.set_seq(text_seq(tok, "42"))
+            fe.close = lambda: None
+            return fe, tok, nv.Generator(fe, tok)
+
+        nv.make_generator = fake_make_generator
+        try:
+            with patched_env({}):
+                chat_args = nv.build_parser().parse_args(
+                    ["chat", "--config", str(empty_cfg), "--seed", "7",
+                     "--system", "You are Neutrino-2. Be terse.", "--no-thinking",
+                     "--temperature", "0", "--max-tokens", "2", "--json", "hi"])
+                nv.resolve_settings(chat_args)
+                out_buf, err_buf = io.StringIO(), io.StringIO()
+                with contextlib.redirect_stdout(out_buf), contextlib.redirect_stderr(err_buf):
+                    chat_args.func(chat_args)
+                chat_json = json.loads(out_buf.getvalue())
+                s.check("chat --json includes seed",
+                        chat_json.get("seed") == 7 and "usage" in chat_json, chat_json)
+                s.check("chat prints seed to stderr", "seed 7" in err_buf.getvalue(),
+                        err_buf.getvalue()[:200])
+
+                bench_args = nv.build_parser().parse_args(
+                    ["bench", "--config", str(empty_cfg), "--json", "hi"])
+                nv.resolve_settings(bench_args)
+                out_buf, err_buf = io.StringIO(), io.StringIO()
+                with contextlib.redirect_stdout(out_buf), contextlib.redirect_stderr(err_buf):
+                    bench_args.func(bench_args)
+                bench_json = json.loads(out_buf.getvalue())
+                keys = ("seed", "prompt_tokens", "completion_tokens", "prefill_s",
+                        "prefill_tok_s", "decode_s", "decode_tok_s", "finish_reason")
+                s.check("bench --json includes metrics and seed",
+                        all(k in bench_json for k in keys) and bench_json["seed"] == 0,
+                        bench_json)
+                s.check("bench prints seed to stderr", "seed 0" in err_buf.getvalue(),
+                        err_buf.getvalue()[:200])
+        finally:
+            nv.make_generator = orig_make
+
+        # Native neutrino_cpu CLI (no weights needed for arg parsing/help)
+        native = ROOT / "build" / "neutrino_cpu"
+        if native.exists():
+            rc, out, err = run_proc([str(native), "--help"])
+            usage_bits = ("Usage: neutrino_cpu", "--weights", "--ctx", "--threads",
+                          "--backend", "--tokens", "--bench", "--no-logits", "--version")
+            s.check("native --help stdout exit 0",
+                    rc == 0 and all(b in out for b in usage_bits) and not err,
+                    f"rc={rc} out={out[:300]!r} err={err[:200]!r}")
+            rc, out, err = run_proc([str(native), "--version"])
+            s.check("native --version exit 0",
+                    rc == 0 and out.strip().startswith("neutrino_cpu ") and not err,
+                    f"rc={rc} out={out!r}")
+            rc, out, err = run_proc([str(native), "--weights", str(missing_w)])
+            s.check("native missing --tokens/--bench rejected before weights load",
+                    rc == 2 and "--tokens" in err and "load failed" not in err,
+                    f"rc={rc} err={err[:300]!r}")
+            for args_list, needle in (
+                (["--ctx", "abc", "--tokens", "1"], "invalid --ctx"),
+                (["--ctx", "-1", "--tokens", "1"], "invalid --ctx"),
+                (["--threads", "0", "--tokens", "1"], "invalid --threads"),
+                (["--bench", "nope"], "invalid --bench"),
+                (["--tokens", "1,abc"], "invalid --tokens"),
+                (["--tokens", "1,"], "trailing comma"),
+                (["--backend", "metal", "--tokens", "1"], "invalid --backend"),
+                (["--weights"], "requires a value"),
+                (["--bogus"], "unknown argument"),
+            ):
+                rc, out, err = run_proc(
+                    [str(native), "--weights", str(missing_w), *args_list])
+                s.check(f"native rejects {' '.join(args_list)}",
+                        rc == 2 and needle in err, f"rc={rc} err={err[:200]!r}")
+            rc, out, err = run_proc(
+                [str(native), "--weights", str(missing_w), "--tokens", "1,2"])
+            s.check("native valid args reach weights load",
+                    rc == 1 and "load failed" in err and "Traceback" not in err,
+                    f"rc={rc} err={err[:300]!r}")
+        else:
+            s.check("native CLI binary built (build/neutrino_cpu)", False,
+                    "build/neutrino_cpu missing; build with cmake")
 
 
 def _raises_config(fn) -> bool:

@@ -62,31 +62,42 @@ sha256sum models/neutrino-2-mac.weights
 ```
 
 The native engine loads and structurally validates the container (magic,
-manifest numbers, tensor dtypes/shapes/bounds/duplicates, embedding tables), while the SHA-256 hash is
-verified by `scripts/download_weights.sh`, `tools/inspect_weights.py --verify-sha256`,
-or the manual `sha256sum` above. Build outputs:
-`build/neutrino_cpu`, `build/libneutrino_ffi.so`, and
-`build/{test_kernels,test_vulkan,test_graph,bench_graph}`. Without installing
-the launcher, run the Python frontend as `.venv/bin/python tools/neutrino.py`.
+manifest numbers, tensor dtypes/shapes/bounds/duplicates, embedding tables);
+the SHA-256 hash is verified by `scripts/download_weights.sh`,
+`tools/inspect_weights.py --verify-sha256`, or the `sha256sum` above. Build
+outputs: `build/neutrino_cpu`, `build/libneutrino_ffi.so`, and
+`build/{test_kernels,test_vulkan,test_graph,bench_graph}`; without installing
+the launcher run `.venv/bin/python tools/neutrino.py`.
 
 ## Using the CLI
 
 Common flags (`--backend auto|cpu|vulkan`, `--ctx` default 8192, `--threads`
 default 4, `--weights`, `--lib`, `--kv-mode k4v2|fp16`, `--config`) work on
-each subcommand. `chat` defaults to effort `medium`; `bench` defaults to
-effort `none`, greedy decoding and 32 new tokens.
+each subcommand. `chat` defaults to effort `medium`; `bench` to effort `none`,
+greedy decoding and 32 new tokens. Both accept `--system TEXT`, print the seed
+used to stderr, and support `--json` (`bench --json` includes seed and
+prefill/decode metrics); `chat` picks a random seed when `--seed` is omitted,
+`bench` defaults to seed 0. The chat template injects the Neutrino-2 identity
+unless the first system message mentions `Neutrino-2` (`--system "You are
+Neutrino-2, ..."` overrides; [`docs/api.md`](docs/api.md)). Expected startup
+errors print `neutrino: error: ...` (exit 1; exit 2 for config) without
+tracebacks (`NEUTRINO_DEBUG=1` shows them); `--help` works without weights/lib
+and shows runtime defaults.
 
 ```bash
 neutrino chat --backend vulkan --ctx 8192 --threads 2 \
   "What is 17 * 23? Think step by step, then give the final answer."
 neutrino chat --backend cpu --effort none --no-thinking "What is 2+2?"
-neutrino bench --backend vulkan --ctx 512 --max-tokens 32 \
+neutrino bench --backend vulkan --ctx 512 --max-tokens 32 --json \
   "What is 2+2? Answer with the number."
 neutrino serve --backend vulkan --host 127.0.0.1 --port 8000 --ctx 8192
 ```
 
-Native low-level CLI: `./build/neutrino_cpu --backend vulkan --ctx 8192 --tokens 200000,1775`
-or `--bench 16` (token IDs in, logits/timings out).
+Native low-level CLI: `./build/neutrino_cpu --help` lists `--weights`, `--ctx`
+(default 8192), `--threads` (default 8), `--backend auto|cpu|vulkan`,
+`--tokens 200000,1775`, `--bench 16`, `--no-logits`, `--version`. Weights
+default to `$NEUTRINO_WEIGHTS`, else `$NEUTRINO_ROOT/models/neutrino-2-mac.weights`,
+else `./models/neutrino-2-mac.weights`; arguments are validated before load.
 
 ## OpenAI-compatible server
 
@@ -106,11 +117,10 @@ curl -s http://127.0.0.1:8000/v1/chat/completions -H 'Content-Type: application/
        "reasoning_effort":"none","max_tokens":16,"temperature":0}'
 ```
 
-Configuration precedence is CLI flag > environment variable > TOML
-(`~/.config/neutrino/config.toml`, unknown keys rejected) > default. Key
-environment variables: `NEUTRINO_WEIGHTS`, `NEUTRINO_LIB`, `NEUTRINO_CONFIG`,
-`NEUTRINO_HOST`, `NEUTRINO_PORT`, `NEUTRINO_API_KEY`, `NEUTRINO_KV_MODE`,
-`NEUTRINO_ROOT`.
+Configuration precedence is CLI flag > environment > TOML
+(`~/.config/neutrino/config.toml`, unknown keys rejected) > default. Key env:
+`NEUTRINO_WEIGHTS`, `NEUTRINO_LIB`, `NEUTRINO_CONFIG`, `NEUTRINO_HOST`,
+`NEUTRINO_PORT`, `NEUTRINO_API_KEY`, `NEUTRINO_KV_MODE`, `NEUTRINO_ROOT`, `NEUTRINO_DEBUG`.
 
 ## Architecture and format
 
@@ -118,12 +128,10 @@ Embedding + RMSNorm (CPU) → 6 pre-loop layers → 3 loop iterations × 12 laye
 (message gates on iterations 1–2) → 6 tail layers → block-attention residual →
 RMSNorm + R51 → LM head tiers (NF4/NF3/hybrid VQ/fp16) → logits.
 
-See [`docs/architecture.md`](docs/architecture.md) for the pass schedule, fused
-Vulkan stages, KV/prompt-state cache, shaders, threads, C ABI and HTTP pipeline;
-[`docs/spec.md`](docs/spec.md) for `FV51MAC1` format and math;
-[`docs/compressed_kv.md`](docs/compressed_kv.md) for K4/V2;
-[`docs/draft_head.md`](docs/draft_head.md) for the unimplemented draft head;
-[`CONTRIBUTING.md`](CONTRIBUTING.md) for layout and file roles.
+See [`docs/architecture.md`](docs/architecture.md) (schedule, shaders, KV/cache,
+C ABI, HTTP), [`docs/spec.md`](docs/spec.md) (`FV51MAC1` format/math),
+[`docs/compressed_kv.md`](docs/compressed_kv.md) (K4/V2), [`docs/draft_head.md`](docs/draft_head.md)
+(draft-head notes) and [`CONTRIBUTING.md`](CONTRIBUTING.md) (layout/file roles).
 
 ## Performance
 
@@ -142,11 +150,10 @@ canonical values: [`docs/benchmarks.json`](docs/benchmarks.json).
 | Position 131,069 (ctx 131,072) | 10.0–10.3 tok/s | 980 MiB / 8,652–9,365 MiB |
 | 8K needle (8,016-token prompt, ctx 12288) | `739184` exact; 326.8 s | — |
 
-32K–131K rows are kernel-level position-stepped timings from
-`build/bench_graph` (full KV allocated and zeroed; not full prefills). Run one
-model process at a time on a 14 GiB machine. Parity evidence: [`docs/verification.md`](docs/verification.md) (Parity / GPU tests). Gates: 1K prefill, 16K
-decode, 131K KV/RSS and 8K needle are **MET**; speculative decoding and exact
-`k4v2`/`k3v2` bitstream remain **NOT MET**.
+32K–131K rows are kernel-level position-stepped timings from `build/bench_graph`
+(full KV allocated and zeroed; not full prefills). Run one model process at a
+time on 14 GiB. Gates: 1K prefill, 16K decode, 131K KV/RSS and 8K needle are
+**MET**; speculative decoding and exact `k4v2`/`k3v2` bitstream remain **NOT MET**.
 
 ## Testing and verification
 
@@ -171,9 +178,9 @@ RUN_VULKAN=1 ./scripts/verify_all.sh   # RUN_FULL=1 adds slow real CPU server te
 ```
 
 CI runs shader validation, build, kernels, frontend/fuzz/security, the offline
-harness and deep suite on x86_64 and ARM64. Offline tests use fake engines;
-real-weight evidence is captured in [`docs/verification.md`](docs/verification.md).
-Guidelines and code map: [`CONTRIBUTING.md`](CONTRIBUTING.md).
+harness and deep suite on x86_64 and ARM64; offline tests use fake engines and
+real-weight evidence lives in [`docs/verification.md`](docs/verification.md).
+Guidelines/code map: [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
 ## Limitations and not-yet-met gates
 
@@ -188,17 +195,12 @@ Guidelines and code map: [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
 | Document | Contents |
 |---|---|
-| [`docs/README.md`](docs/README.md) | Index of all documentation |
+| [`docs/README.md`](docs/README.md) · [`docs/BULLSHIT_ALLOW.md`](docs/BULLSHIT_ALLOW.md) | Documentation index; justified expiring scanner allowlist |
 | [`docs/architecture.md`](docs/architecture.md) | Dataflow, schedule, shaders, KV, prompt-state snapshot, C ABI, HTTP pipeline |
-| [`docs/api.md`](docs/api.md) | Endpoints, request/response fields, errors, auth/CORS, config, systemd unit |
-| [`docs/spec.md`](docs/spec.md) | `FV51MAC1` container, geometry, quantization and compute math |
-| [`docs/compressed_kv.md`](docs/compressed_kv.md) | Runtime K4/V2 vs Fermion reference `k4v2`/`k3v2` |
-| [`docs/draft_head.md`](docs/draft_head.md) | Draft-head reverse-engineering notes (spec only) |
-| [`docs/verification.md`](docs/verification.md) | Captured parity, benchmarks, needle, review evidence |
-| [`docs/KNOWN_LIMITS.md`](docs/KNOWN_LIMITS.md) | Consolidated honest limits and deferred items |
-| [`docs/BULLSHIT_ALLOW.md`](docs/BULLSHIT_ALLOW.md) | Justified, expiring scanner allowlist entries |
-| [`docs/benchmarks.json`](docs/benchmarks.json) | Canonical performance/memory/quality/gates data |
-| [`docs/troubleshooting.md`](docs/troubleshooting.md) | Weights, Vulkan/Aurora faults, OOM, config, Python paths, service logs |
+| [`docs/api.md`](docs/api.md) | Endpoints, request/response fields, errors, auth/CORS, config, identity normalization, systemd unit |
+| [`docs/spec.md`](docs/spec.md) · [`docs/compressed_kv.md`](docs/compressed_kv.md) · [`docs/draft_head.md`](docs/draft_head.md) | `FV51MAC1` format/math, runtime K4/V2, draft-head spec notes |
+| [`docs/verification.md`](docs/verification.md) · [`docs/KNOWN_LIMITS.md`](docs/KNOWN_LIMITS.md) · [`docs/benchmarks.json`](docs/benchmarks.json) | Evidence log, honest limits, canonical benchmark data |
+| [`docs/troubleshooting.md`](docs/troubleshooting.md) | Weights, Vulkan/Aurora faults, OOM, config, CLI errors, Python paths, service logs |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) · [`SECURITY.md`](SECURITY.md) · [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md) | Contribution guide, security policy, community expectations |
 | [`CHANGELOG.md`](CHANGELOG.md) · [`NOTICE`](NOTICE) · [`MODEL_LICENSE.md`](MODEL_LICENSE.md) | Release history, attribution, Fermion model license |
 
@@ -206,12 +208,12 @@ Guidelines and code map: [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
 **Powered by Neutrino, Fermion Research.**
 
-- Original source code is **MIT** licensed — see [`LICENSE`](LICENSE).
-- Model weights (`neutrino-2-mac.weights`) are **not redistributed here**; they
-  are under the **Fermion Community License 1.1** ([`MODEL_LICENSE.md`](MODEL_LICENSE.md)),
-  obtained from `FermionResearch/Neutrino-2`. Bundled `assets/tokenizer/`
-  materials are also under that license, not MIT (modifications in [`NOTICE`](NOTICE)).
+- Original source code is **MIT** licensed ([`LICENSE`](LICENSE)). Model weights
+  (`neutrino-2-mac.weights`) are **not redistributed here**; they are under the
+  **Fermion Community License 1.1** ([`MODEL_LICENSE.md`](MODEL_LICENSE.md)),
+  obtained from `FermionResearch/Neutrino-2`; bundled `assets/tokenizer/` materials
+  are also under that license, not MIT (modifications in [`NOTICE`](NOTICE)).
 - Neutrino-2 derives from Thinking Machines Lab's Inkling-2-Mini (Apache-2.0;
   [`third_party/Apache-2.0.txt`](third_party/Apache-2.0.txt)). Branding
-  ([`assets/brand/banner.svg`](assets/brand/banner.svg)) is original MIT art.
-  Independent project — not affiliated with or endorsed by Fermion Research.
+  ([`assets/brand/banner.svg`](assets/brand/banner.svg)) is original MIT art;
+  independent project, not affiliated with or endorsed by Fermion Research.

@@ -13,6 +13,7 @@ CLI, server, and config details see the [README](../README.md) and
 | `ModuleNotFoundError`, `OSError: libneutrino_ffi.so`, `ctypes.CDLL` failure | Wrong Python or library path | [Python venv and library path](#python-venv-and-library-path) |
 | Vulkan unavailable; want to run at all | GPU not usable/initialized | [CPU fallback](#cpu-fallback) |
 | `neutrino: error: ...` and exit status 2 | Bad CLI/env/TOML config | [Configuration errors](#configuration-errors) |
+| `neutrino: error: ...` and exit status 1 | Startup failure (missing weights/native library, bad value) | [Python venv and library path](#python-venv-and-library-path) / [Missing or invalid weights](#missing-or-invalid-weights) |
 
 ---
 
@@ -46,11 +47,16 @@ stat -c '%s bytes' models/neutrino-2-mac.weights
 
 Common error strings:
 
-- `load failed: failed to open <path>` — wrong path. Remember the default is
-  relative to the repo root for `tools/neutrino.py` and to the current working
-  directory for `./build/neutrino_cpu` and `./build/bench_graph`. Pass an
-  absolute path or `--weights` / `NEUTRINO_WEIGHTS` to avoid ambiguity.
-- `failed to create engine: failed to open ...` — same, from Python.
+- `load failed: failed to open <path>` — wrong path. The Python frontend
+  defaults to `<repo>/models/neutrino-2-mac.weights` (or `NEUTRINO_ROOT`);
+  `./build/neutrino_cpu` uses `$NEUTRINO_WEIGHTS`, else
+  `$NEUTRINO_ROOT/models/neutrino-2-mac.weights`, else the cwd-relative
+  `./models/neutrino-2-mac.weights`; `./build/bench_graph` is cwd-relative.
+  Pass `--weights` / `NEUTRINO_WEIGHTS`.
+- `neutrino: error: failed to create engine: failed to open ...` — same, from
+  Python (printed without a traceback, exit 1).
+- `ERROR: Bad magic` / `ERROR: File too small` from `tools/inspect_weights.py`
+  — not a weights container; exits 2 without a traceback.
 - `invalid magic (expected FV51MAC1)` or `file too small` — not the
   `neutrino-2-mac.weights` checkpoint (or a truncated download).
 - `tensor out of bounds: ...`, `missing required tensor: ...`, or a checksum
@@ -221,13 +227,15 @@ Common errors and fixes:
   (override with `NEUTRINO_PYTHON=/path/to/python`).
 - **`ModuleNotFoundError: No module named 'tomllib'`** — Python < 3.11; use a
   newer interpreter for `.venv`.
-- **`OSError: .../libneutrino_ffi.so: cannot open shared object file`** or a
-  `ctypes`/`RuntimeError: failed to create engine` trace — the shared library
-  is missing or stale. Build it (`cmake --build build -j "$(nproc)"`) or point
-  to the right file with `--lib PATH` / `NEUTRINO_LIB`. The default for the
-  frontend is `<repo>/build/libneutrino_ffi.so`; the installed launcher
-  exports `NEUTRINO_LIB=~/.local/lib/neutrino-linux/libneutrino_ffi.so`.
-  Rebuild after pulling code changes so the library and Python script match
+- **`neutrino: error: cannot load native library ...`** or
+  `neutrino: error: failed to create engine: ...` — startup failures are
+  reported concisely with exit status 1 (no traceback). Set `NEUTRINO_DEBUG=1`
+  to print the Python traceback when debugging. The shared library is missing
+  or stale: build it (`cmake --build build -j "$(nproc)"`) or point to it with
+  `--lib PATH` / `NEUTRINO_LIB`. The default for the frontend is
+  `<repo>/build/libneutrino_ffi.so` (or `NEUTRINO_ROOT`); the installed
+  launcher exports `NEUTRINO_LIB=~/.local/lib/neutrino-linux/libneutrino_ffi.so`.
+  Rebuild after pulling changes so the library and Python script match
   (especially `--kv-mode` and newer ABI/error handling).
 - **Tokenizer/template errors after moving files** — `tools/neutrino.py`
   locates `assets/tokenizer/` via its parent directory (`<repo>`). If you
@@ -276,7 +284,9 @@ recommended.
 ## Configuration errors
 
 The frontend exits with status 2 and prints `neutrino: error: ...` for invalid
-configuration. Precedence is **CLI > environment > TOML > default**; the
+configuration; expected runtime/startup failures (missing weights or library,
+invalid weights file, API/value errors) print the same concise form and exit 1.
+`NEUTRINO_DEBUG=1` prints the traceback for those expected errors. Precedence is **CLI > environment > TOML > default**; the
 default config path is `~/.config/neutrino/config.toml` (missing default file
 is ignored, an explicit missing `--config`/`NEUTRINO_CONFIG` path is an
 error). Keys may be top-level or under `[server]`; **unknown keys are
@@ -303,7 +313,8 @@ Notes:
   a non-empty key protects `/v1/*` except `/health`, `/v1/health`, and
   `/metrics`.
 - `NEUTRINO_ROOT` selects the repo root for default assets/weights/lib when
-  you launch the script from elsewhere; `NEUTRINO_WEIGHTS`, `NEUTRINO_LIB`,
+  you launch the script from elsewhere (and for `neutrino_cpu` weights when
+  `NEUTRINO_WEIGHTS` is unset); `NEUTRINO_WEIGHTS`, `NEUTRINO_LIB`,
   `NEUTRINO_CONFIG`, `NEUTRINO_HOST`, `NEUTRINO_PORT`, `NEUTRINO_API_KEY`,
   `NEUTRINO_KV_MODE` are also honored as described in
   [`api.md`](api.md). `N2_KV_MODE=fp16` is read directly by the native

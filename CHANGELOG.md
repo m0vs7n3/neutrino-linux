@@ -10,8 +10,17 @@
   unchanged. Fake-engine coverage was added in `tests/test_frontend.py` /
   `tests/test_support.py`, and docs/allowlist/verification metrics were synced.
 - Added an original MIT-licensed SVG hero banner (`assets/brand/banner.svg`),
-  CI/release/platform/Vulkan/Python/license badges, a quickstart TL;DR,
-  in-page navigation, Mermaid architecture diagram and documentation map.
+  CI/release/license/model-license badges, and the `docs/README.md`
+  documentation map (README stays within its line budget; no Mermaid diagram,
+  TL;DR or in-page navigation are present in this tree).
+- CLI/UX pass: concise `neutrino: error: ...` startup errors (exit 1, config
+  exit 2, tracebacks behind `NEUTRINO_DEBUG=1`), runtime-aware `--help`
+  weights/lib defaults and complete config/env epilog, clean
+  `inspect_weights.py` errors for invalid files, native `neutrino_cpu`
+  `--help`/`--version` plus validated numeric args and required-flag checks
+  before weight loading, `chat`/`bench` `--system` and seed reporting (stderr
+  and `--json`), `bench --json` metrics, and documented identity
+  normalization/override rules.
 - Refreshed README to v0.3.0: prompt-state cache, NEON kernels, final-tree
   parity/needle numbers (8K needle 326.8 s), SSE usage placement, memory and
   verification details; fixed stale v0.2.0/SSE/parity text.

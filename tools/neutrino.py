@@ -21,6 +21,7 @@ import select
 import signal
 import socket
 import sys
+import textwrap
 import threading
 import time
 import tomllib
@@ -43,8 +44,36 @@ _ROOT_ENV = os.environ.get("NEUTRINO_ROOT")
 ROOT = Path(_ROOT_ENV).expanduser().resolve() if _ROOT_ENV else Path(__file__).resolve().parent.parent
 ASSETS = ROOT / "assets" / "tokenizer"
 DEFAULT_WEIGHTS = ROOT / "models" / "neutrino-2-mac.weights"
-DEFAULT_LIB = Path(os.environ.get("NEUTRINO_LIB", ROOT / "build" / "libneutrino_ffi.so"))
+DEFAULT_LIB = ROOT / "build" / "libneutrino_ffi.so"
 DEFAULT_CONFIG_PATH = Path.home() / ".config" / "neutrino" / "config.toml"
+
+
+def runtime_default_weights() -> Path:
+    env = os.environ.get("NEUTRINO_WEIGHTS")
+    return Path(env).expanduser() if env else DEFAULT_WEIGHTS
+
+
+def runtime_default_lib() -> Path:
+    env = os.environ.get("NEUTRINO_LIB")
+    return Path(env).expanduser() if env else DEFAULT_LIB
+
+
+def _help_default_weights() -> str:
+    env = os.environ.get("NEUTRINO_WEIGHTS")
+    return f"{env} (NEUTRINO_WEIGHTS)" if env else f"$NEUTRINO_WEIGHTS or {DEFAULT_WEIGHTS}"
+
+
+def _help_default_lib() -> str:
+    env = os.environ.get("NEUTRINO_LIB")
+    return f"{env} (NEUTRINO_LIB)" if env else f"$NEUTRINO_LIB or {DEFAULT_LIB}"
+
+
+def _load_native_lib(lib_path: Path):
+    try:
+        return ctypes.CDLL(str(lib_path))
+    except OSError as e:
+        raise RuntimeError(
+            f"cannot load native library {lib_path} (set --lib / NEUTRINO_LIB): {e}") from e
 DEFAULT_MAX_BODY_BYTES = 32 * 1024 * 1024
 DEFAULT_QUEUE_TIMEOUT = 120.0
 MAX_VALIDATION_THREADS = 4
@@ -93,29 +122,35 @@ DEFAULT_IDENTITY = "You are Neutrino-2, a model by Fermion Research."
 
 
 class NativeEngine:
-    def __init__(self, weights: Path, max_seq: int, threads: int, lib_path: Path = DEFAULT_LIB, backend: str = "auto"):
-        self.lib = ctypes.CDLL(str(lib_path))
+    def __init__(self, weights: Path, max_seq: int, threads: int, lib_path: Path = None, backend: str = "auto"):
+        lib_path = Path(lib_path) if lib_path is not None else runtime_default_lib()
+        self.lib = _load_native_lib(lib_path)
         L = self.lib
-        L.n2_create_backend.argtypes = [ctypes.c_char_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_int, ctypes.c_char_p, ctypes.c_size_t]
-        L.n2_create_backend.restype = ctypes.c_void_p
-        L.n2_backend.argtypes = [ctypes.c_void_p]
-        L.n2_backend.restype = ctypes.c_int
-        L.n2_backend_info.argtypes = [ctypes.c_void_p]
-        L.n2_backend_info.restype = ctypes.c_char_p
-        L.n2_destroy.argtypes = [ctypes.c_void_p]
-        L.n2_reset.argtypes = [ctypes.c_void_p]
-        L.n2_pos.argtypes = [ctypes.c_void_p]
-        L.n2_pos.restype = ctypes.c_uint32
-        L.n2_step.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.POINTER(ctypes.c_float)]
-        L.n2_step.restype = ctypes.c_int
-        L.n2_last_error.argtypes = [ctypes.c_void_p]
-        L.n2_last_error.restype = ctypes.c_char_p
-        L.n2_save_state.argtypes = [ctypes.c_void_p]
-        L.n2_save_state.restype = ctypes.c_int
-        L.n2_restore_state.argtypes = [ctypes.c_void_p]
-        L.n2_restore_state.restype = ctypes.c_int
-        L.n2_has_saved_state.argtypes = [ctypes.c_void_p]
-        L.n2_has_saved_state.restype = ctypes.c_int
+        try:
+            L.n2_create_backend.argtypes = [ctypes.c_char_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_int, ctypes.c_char_p, ctypes.c_size_t]
+            L.n2_create_backend.restype = ctypes.c_void_p
+            L.n2_backend.argtypes = [ctypes.c_void_p]
+            L.n2_backend.restype = ctypes.c_int
+            L.n2_backend_info.argtypes = [ctypes.c_void_p]
+            L.n2_backend_info.restype = ctypes.c_char_p
+            L.n2_destroy.argtypes = [ctypes.c_void_p]
+            L.n2_reset.argtypes = [ctypes.c_void_p]
+            L.n2_pos.argtypes = [ctypes.c_void_p]
+            L.n2_pos.restype = ctypes.c_uint32
+            L.n2_step.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.POINTER(ctypes.c_float)]
+            L.n2_step.restype = ctypes.c_int
+            L.n2_last_error.argtypes = [ctypes.c_void_p]
+            L.n2_last_error.restype = ctypes.c_char_p
+            L.n2_save_state.argtypes = [ctypes.c_void_p]
+            L.n2_save_state.restype = ctypes.c_int
+            L.n2_restore_state.argtypes = [ctypes.c_void_p]
+            L.n2_restore_state.restype = ctypes.c_int
+            L.n2_has_saved_state.argtypes = [ctypes.c_void_p]
+            L.n2_has_saved_state.restype = ctypes.c_int
+        except AttributeError as e:
+            raise RuntimeError(
+                f"incompatible native library {lib_path} (missing symbol: {e}); "
+                "rebuild or set --lib / NEUTRINO_LIB") from e
         err = ctypes.create_string_buffer(512)
         mode = {"cpu": 0, "vulkan": 1, "auto": 2}.get(str(backend).lower())
         if mode is None:
@@ -1573,18 +1608,35 @@ def make_generator(args) -> tuple[NativeEngine, NeutrinoTokenizer, Generator]:
     return eng, tok, Generator(eng, tok)
 
 
+def build_cli_messages(prompt: str, system: Optional[str] = None) -> list[dict]:
+    messages = []
+    if system is not None:
+        messages.append({"role": "system", "content": system})
+    messages.append({"role": "user", "content": prompt})
+    return messages
+
+
+def resolve_cli_seed(seed: Optional[int]) -> int:
+    if seed is not None:
+        return int(seed)
+    return int(np.random.default_rng().integers(0, 2**63 - 1))
+
+
 def cmd_chat(args):
     eng, tok, gen = make_generator(args)
+    seed = resolve_cli_seed(args.seed)
+    print(f"seed {seed}", file=sys.stderr, flush=True)
     try:
-        messages = [{"role": "user", "content": args.prompt}]
+        messages = build_cli_messages(args.prompt, getattr(args, "system", None))
         res = gen.generate(messages, reasoning_effort=args.effort, enable_thinking=False if args.no_thinking else None,
                            max_tokens=args.max_tokens, temperature=args.temperature, top_p=args.top_p,
-                           seed=args.seed, thinking_budget=args.thinking_budget)
+                           seed=seed, thinking_budget=args.thinking_budget)
         if args.json:
             print(json.dumps({
                 "content": res.content,
                 "reasoning_content": res.reasoning_content,
                 "finish_reason": res.finish_reason,
+                "seed": seed,
                 "usage": res.usage(),
                 "stats": {"prefill_s": res.prefill_s, "prefill_tps": res.prefill_tps,
                           "decode_s": res.decode_s, "decode_tps": res.decode_tps,
@@ -3271,9 +3323,9 @@ def resolve_settings(args) -> None:
     cmd = getattr(args, "cmd", None)
 
     args.weights = str(_pick(args, "weights", "NEUTRINO_WEIGHTS", cfg, "weights",
-                             str(DEFAULT_WEIGHTS), _cfg_str))
+                             str(runtime_default_weights()), _cfg_str))
     args.lib = str(_pick(args, "lib", "NEUTRINO_LIB", cfg, "lib",
-                         str(DEFAULT_LIB), _cfg_str))
+                         str(runtime_default_lib()), _cfg_str))
     args.ctx = _pick(args, "ctx", None, cfg, "ctx", 8192, _cfg_int)
     if args.ctx < 2:
         raise ConfigError("ctx must be >= 2")
@@ -3437,30 +3489,58 @@ def cmd_serve(args):
 
 def cmd_bench(args):
     eng, tok, gen = make_generator(args)
+    seed = resolve_cli_seed(getattr(args, "seed", 0))
+    print(f"seed {seed}", file=sys.stderr, flush=True)
     try:
-        messages = [{"role": "system", "content": DEFAULT_IDENTITY}, {"role": "user", "content": args.prompt}]
+        messages = build_cli_messages(args.prompt, getattr(args, "system", None))
         res = gen.generate(messages, reasoning_effort=args.effort, enable_thinking=False if args.no_thinking else None,
                            max_tokens=args.max_tokens, temperature=args.temperature, top_p=args.top_p,
-                           seed=0, thinking_budget=args.thinking_budget)
-        print(f"prefill: {res.prompt_tokens} tokens in {res.prefill_s:.3f}s -> {res.prefill_tps:.2f} tok/s")
-        print(f"decode:  {res.completion_tokens} tokens in {res.decode_s:.3f}s -> {res.decode_tps:.2f} tok/s")
-        print("finish:", res.finish_reason)
-        print("answer:", res.content[:400].replace("\n", "\\n"))
+                           seed=seed, thinking_budget=args.thinking_budget)
+        if getattr(args, "json", False):
+            print(json.dumps({
+                "seed": seed,
+                "prompt_tokens": res.prompt_tokens,
+                "completion_tokens": res.completion_tokens,
+                "prefill_s": res.prefill_s,
+                "prefill_tok_s": res.prefill_tps,
+                "decode_s": res.decode_s,
+                "decode_tok_s": res.decode_tps,
+                "finish_reason": res.finish_reason,
+                "content": res.content,
+            }, ensure_ascii=False, indent=2))
+        else:
+            print(f"prefill: {res.prompt_tokens} tokens in {res.prefill_s:.3f}s -> {res.prefill_tps:.2f} tok/s")
+            print(f"decode:  {res.completion_tokens} tokens in {res.decode_s:.3f}s -> {res.decode_tps:.2f} tok/s")
+            print(f"seed: {seed}")
+            print("finish:", res.finish_reason)
+            print("answer:", res.content[:400].replace("\n", "\\n"))
     finally:
         eng.close()
+
+
+class _HelpFormatter(argparse.RawDescriptionHelpFormatter):
+    def _split_lines(self, text, width):
+        return textwrap.wrap(text, width, break_long_words=False, break_on_hyphens=False) or [""]
+
+
+CLI_EPILOG = (
+    "Config file: ~/.config/neutrino/config.toml (TOML keys: host, port, ctx, threads, "
+    "backend, kv_mode, effort, max_tokens, api_key, queue_timeout, cors_origin, "
+    "allowed_hosts, max_body_bytes, max_new_ceiling, client_timeout, max_request_threads, "
+    "weights, lib; CLI flags override env override config).\n"
+    "Environment: NEUTRINO_CONFIG, NEUTRINO_ROOT, NEUTRINO_WEIGHTS, NEUTRINO_LIB, "
+    "NEUTRINO_API_KEY, NEUTRINO_PORT, NEUTRINO_HOST, NEUTRINO_KV_MODE, "
+    "NEUTRINO_DEBUG=1 (print tracebacks for CLI errors).\n"
+    "Powered by Neutrino, Fermion Research."
+)
 
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="neutrino",
         description="Neutrino-2 native Linux frontend: OpenAI-compatible HTTP server and CLI.",
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog=("Config file: ~/.config/neutrino/config.toml (TOML keys include host, port, ctx, threads, "
-                "backend, kv_mode, effort, max_tokens, api_key, queue_timeout, max_request_threads; "
-                "CLI flags override env override config).\n"
-                "Environment: NEUTRINO_CONFIG, NEUTRINO_WEIGHTS, NEUTRINO_LIB, NEUTRINO_API_KEY, "
-                "NEUTRINO_PORT, NEUTRINO_HOST, NEUTRINO_KV_MODE.\n"
-                "Powered by Neutrino, Fermion Research."),
+        formatter_class=_HelpFormatter,
+        epilog=CLI_EPILOG,
     )
     p.add_argument("--version", action="version", version=VERSION_STRING)
     p.add_argument("--config", default=None, metavar="PATH",
@@ -3472,9 +3552,9 @@ def build_parser() -> argparse.ArgumentParser:
     common.add_argument("--config", default=argparse.SUPPRESS, metavar="PATH",
                         help="config TOML path (default: ~/.config/neutrino/config.toml)")
     common.add_argument("--weights", default=None, metavar="PATH",
-                        help=f"model weights path (env NEUTRINO_WEIGHTS; default {DEFAULT_WEIGHTS})")
+                        help=f"model weights path (env NEUTRINO_WEIGHTS; default {_help_default_weights()})")
     common.add_argument("--lib", default=None, metavar="PATH",
-                        help="libneutrino_ffi.so path (env NEUTRINO_LIB)")
+                        help=f"libneutrino_ffi.so path (env NEUTRINO_LIB; default {_help_default_lib()})")
     common.add_argument("--ctx", type=int, default=None, metavar="N",
                         help="KV context length (default 8192)")
     common.add_argument("--threads", type=int, default=None, metavar="N",
@@ -3485,16 +3565,19 @@ def build_parser() -> argparse.ArgumentParser:
                         help="Vulkan KV cache mode: k4v2 compressed (default) or fp16 A/B "
                              "(env NEUTRINO_KV_MODE; fp16 global KV does not fit 131K on 14 GiB)")
 
-    c = sub.add_parser("chat", parents=[common],
-                       help="run a single chat completion", description="Run a single chat completion.")
+    c = sub.add_parser("chat", parents=[common], formatter_class=_HelpFormatter,
+                       epilog=CLI_EPILOG, help="run a single chat completion", description="Run a single chat completion.")
     c.add_argument("prompt", help="user prompt")
+    c.add_argument("--system", default=None, metavar="TEXT",
+                   help="system message prepended before identity normalization")
     c.add_argument("--effort", default=None,
                    help="reasoning effort: none|minimal|low|medium|high|xhigh|max (default medium)")
     c.add_argument("--max-tokens", type=int, default=None,
                    help="maximum new tokens (default 1024)")
     c.add_argument("--temperature", type=float, default=0.6, help="sampling temperature (default 0.6)")
     c.add_argument("--top-p", type=float, default=0.95, help="nucleus sampling top_p (default 0.95)")
-    c.add_argument("--seed", type=int, default=None, help="random seed")
+    c.add_argument("--seed", type=int, default=None,
+                   help="random seed (default: random; the seed used is printed to stderr and included in --json)")
     c.add_argument("--no-thinking", action="store_true", help="disable thinking/reasoning output")
     c.add_argument("--thinking-budget", type=int, default=None,
                    help="override thinking token budget before forcing a summary")
@@ -3503,8 +3586,8 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--json", action="store_true", help="print a JSON result")
     c.set_defaults(func=cmd_chat)
 
-    s = sub.add_parser("serve", parents=[common],
-                       help="run the OpenAI-compatible HTTP server",
+    s = sub.add_parser("serve", parents=[common], formatter_class=_HelpFormatter,
+                       epilog=CLI_EPILOG, help="run the OpenAI-compatible HTTP server",
                        description="Run the OpenAI-compatible HTTP API server.")
     s.add_argument("--host", default=None, help="bind address (default 127.0.0.1)")
     s.add_argument("--port", type=int, default=None,
@@ -3535,28 +3618,40 @@ def build_parser() -> argparse.ArgumentParser:
                    help="run one tiny model step before reporting ready")
     s.set_defaults(func=cmd_serve)
 
-    b = sub.add_parser("bench", parents=[common],
-                       help="benchmark prefill/decode speed", description="Benchmark prefill/decode speed.")
+    b = sub.add_parser("bench", parents=[common], formatter_class=_HelpFormatter,
+                       epilog=CLI_EPILOG, help="benchmark prefill/decode speed", description="Benchmark prefill/decode speed.")
     b.add_argument("prompt", nargs="?", default="What is 2+2? Answer with the number.")
+    b.add_argument("--system", default=None, metavar="TEXT",
+                   help="system message prepended before identity normalization")
     b.add_argument("--effort", default=None, help="reasoning effort (default none)")
     b.add_argument("--max-tokens", type=int, default=None, help="maximum new tokens (default 32)")
     b.add_argument("--temperature", type=float, default=0.0, help="sampling temperature (default 0.0)")
     b.add_argument("--top-p", type=float, default=0.95, help="nucleus sampling top_p (default 0.95)")
+    b.add_argument("--seed", type=int, default=0,
+                   help="random seed (default 0; printed to stderr and included in --json)")
     b.add_argument("--no-thinking", action="store_true", help="disable thinking/reasoning output")
     b.add_argument("--thinking-budget", type=int, default=None,
                    help="override thinking token budget")
+    b.add_argument("--json", action="store_true", help="print machine-readable JSON metrics")
     b.set_defaults(func=cmd_bench)
     return p
 
 
-def main():
-    args = build_parser().parse_args()
+def main(argv: Optional[list[str]] = None):
+    args = build_parser().parse_args(argv)
     try:
         resolve_settings(args)
+        args.func(args)
     except ConfigError as e:
         print(f"neutrino: error: {e}", file=sys.stderr)
         sys.exit(2)
-    args.func(args)
+    except (RuntimeError, OSError, ValueError, APIError) as e:
+        if os.environ.get("NEUTRINO_DEBUG") == "1":
+            traceback.print_exc()
+        else:
+            msg = getattr(e, "message", None) or str(e) or type(e).__name__
+            print(f"neutrino: error: {msg}", file=sys.stderr)
+        sys.exit(1)
 
 
 if __name__ == "__main__":

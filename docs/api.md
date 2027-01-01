@@ -91,6 +91,64 @@ neutrino bench "What is 2+2? Answer with the number." --backend cpu
 `chat` and `bench` return the same `GenResult` as before (`generate()` is kept
 compatible and is implemented on top of `generate_stream()`).
 
+`chat` and `bench` options:
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--system TEXT` | none (template identity) | Prepend `{"role":"system","content":TEXT}` before the user message; normalization/template rules below still apply |
+| `--seed N` | `chat`: random; `bench`: `0` | Sampling seed; the resolved seed is printed to stderr as `seed <N>` and included as `"seed"` in `--json` |
+| `--effort EFFORT` | `chat`: `medium`; `bench`: `none` | Reasoning effort |
+| `--max-tokens N` | `chat`: `1024`; `bench`: `32` | Maximum new tokens |
+| `--temperature X` | `chat`: `0.6`; `bench`: `0.0` | Sampling temperature (`0` is greedy) |
+| `--top-p X` | `0.95` | Nucleus sampling |
+| `--no-thinking` | off | Disable thinking/reasoning output and budget |
+| `--thinking-budget N` | automatic | Override thinking token budget |
+| `--show-thinking` | off | Chat only: print reasoning before the answer |
+| `--stats` | off | Chat only: print timing stats to stderr |
+| `--json` | off | Chat: content, reasoning_content, finish_reason, seed, usage, stats. Bench: seed, prompt_tokens, completion_tokens, prefill_s, prefill_tok_s, decode_s, decode_tok_s, finish_reason, content |
+
+`--help` and `--version` never load weights or the native library and work when
+both are absent; the `--weights`/`--lib` help text shows the runtime defaults
+(from `NEUTRINO_WEIGHTS`/`NEUTRINO_LIB` or the resolved `NEUTRINO_ROOT`/repo).
+Expected CLI startup failures (missing/invalid weights, missing native library,
+bad value/API errors) print `neutrino: error: <message>` to stderr and exit 1;
+configuration errors exit 2. Set `NEUTRINO_DEBUG=1` to print the Python
+traceback for those errors. `tools/inspect_weights.py` prints `ERROR: ...` and
+exits 2 for missing or invalid files.
+
+The native low-level CLI `build/neutrino_cpu` has `--help`/`--version`, rejects
+unknown flags and non-numeric/out-of-range values with exit 2 before loading
+weights, and requires `--tokens` or `--bench`. Its weights default is
+`$NEUTRINO_WEIGHTS`, else `$NEUTRINO_ROOT/models/neutrino-2-mac.weights`, else
+`./models/neutrino-2-mac.weights` (`--threads` defaults to 8, `--ctx` 8192).
+
+### Prompt identity normalization
+
+`NeutrinoTokenizer.normalize_messages` runs before every chat-template render
+(HTTP endpoints and `chat`/`bench`):
+
+- `developer` messages become `system`; assistant `tool_calls` argument JSON
+  strings are parsed into objects; `null` content becomes `""`.
+- For the first `system`/`developer` message with string content,
+  `DEFAULT_IDENTITY` (`You are Neutrino-2, a model by Fermion Research.`) is
+  prepended unless the content already contains `neutrino-2` or
+  `fermion research` (case-insensitive), starts with `You are` (case-insensitive),
+  or is blank. Only the first system/developer message is normalized this way.
+- The Jinja chat template independently inserts the default identity before
+  the first system/developer message unless its content contains `neutrino`
+  (case-insensitive), and emits the default identity when no system/developer
+  message exists; blank system content emits only the default identity.
+- To replace the default persona/system prompt, use a first system message that
+  mentions `Neutrino-2` (e.g. `--system "You are Neutrino-2. Be terse."` or an
+  OpenAI `system` message or Responses `instructions` with that text): both the
+  normalizer and template then keep your content exactly. Starting with
+  `You are` alone skips `normalize_messages` but the template still prepends
+  the default identity unless `neutrino` appears.
+- There is no switch that emits zero identity with the chat template; to omit
+  the chat template/identity entirely use raw `POST /v1/completions` or the
+  native `neutrino_cpu` token CLI. Without `--system`, `chat` and `bench`
+  render the same default identity as the HTTP chat endpoints.
+
 ## HTTP endpoints
 
 | Method | Path | Description |
