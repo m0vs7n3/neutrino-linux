@@ -58,6 +58,8 @@ def parse_header(path: Path) -> tuple[dict, int, int]:
             raise ValueError(f"Header length {header_len} exceeds file size {file_size}")
         raw_json = f.read(header_len)
     manifest = json.loads(raw_json.decode("utf-8"))
+    if not isinstance(manifest, dict):
+        raise ValueError("Manifest root must be a JSON object")
     return manifest, header_len, file_size
 
 
@@ -95,7 +97,11 @@ def main() -> int:
         print(f"ERROR: file not found: {path}", file=sys.stderr)
         return 2
 
-    manifest, header_len, file_size = parse_header(path)
+    try:
+        manifest, header_len, file_size = parse_header(path)
+    except (ValueError, OSError) as e:
+        print(f"ERROR: {e}", file=sys.stderr)
+        return 2
     print(f"File:       {path}")
     print(f"Size:       {file_size:,} bytes (expected {EXPECTED_SIZE:,})")
     if file_size != EXPECTED_SIZE:
@@ -114,7 +120,11 @@ def main() -> int:
     print(f"Top keys:   {sorted(manifest.keys())}")
 
     if args.dump_json:
-        args.dump_json.write_text(json.dumps(manifest, indent=2) + "\n")
+        try:
+            args.dump_json.write_text(json.dumps(manifest, indent=2) + "\n")
+        except OSError as e:
+            print(f"ERROR: {e}", file=sys.stderr)
+            return 2
         print(f"Wrote JSON: {args.dump_json}")
 
     # Print non-tensor metadata summary
@@ -135,7 +145,11 @@ def main() -> int:
     else:
         print(f"\nExplicit data_offset: {data_base} (16+header_len={16+header_len})")
 
-    tensors = find_tensors(manifest)
+    try:
+        tensors = find_tensors(manifest)
+    except ValueError as e:
+        print(f"ERROR: {e}", file=sys.stderr)
+        return 2
     print(f"\n=== Tensor Directory ({len(tensors)} entries) ===")
 
     dtypes = Counter()

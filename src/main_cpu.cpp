@@ -1,5 +1,8 @@
+#include <algorithm>
+#include <cerrno>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -14,6 +17,8 @@
 #include "vulkan_backend.hpp"
 
 namespace {
+
+constexpr const char* kVersion = "0.3.0";
 
 long peak_rss_kb() {
   struct rusage ru {};
@@ -32,37 +37,159 @@ void print_top(const float* logits, uint32_t V, int k = 8) {
   }
 }
 
+void print_usage(std::FILE* out) {
+  std::fprintf(out,
+      "Usage: neutrino_cpu [OPTIONS]\n"
+      "Native low-level Neutrino-2 CLI (CPU or Vulkan backend).\n\n"
+      "Options:\n"
+      "  --weights PATH   model weights file (default: $NEUTRINO_WEIGHTS, else\n"
+      "                   $NEUTRINO_ROOT/models/neutrino-2-mac.weights, else\n"
+      "                   ./models/neutrino-2-mac.weights)\n"
+      "  --ctx N          KV context length (default 8192, minimum 2)\n"
+      "  --threads N      CPU worker threads (default 8, minimum 1)\n"
+      "  --backend MODE   auto | cpu | vulkan (default auto)\n"
+      "  --tokens LIST    comma-separated token IDs (required unless --bench)\n"
+      "  --bench N        run N benchmark steps after warmup (N >= 1)\n"
+      "  --no-logits      skip printing top logits after --tokens\n"
+      "  -h, --help       print this help and exit\n"
+      "  --version        print version and exit\n");
+}
+
+bool parse_u32(const std::string& s, uint32_t min_value, const std::string& flag,
+               uint32_t& out, std::string& err) {
+  if (s.empty() || s[0] == '-') {
+    err = "invalid " + flag + " value '" + s + "' (expected integer >= " +
+          std::to_string(min_value) + ")";
+    return false;
+  }
+  errno = 0;
+  char* end = nullptr;
+  unsigned long long v = std::strtoull(s.c_str(), &end, 10);
+  if (errno == ERANGE || end == s.c_str() || *end != '\0' || v > UINT32_MAX) {
+    err = "invalid " + flag + " value '" + s + "' (expected integer >= " +
+          std::to_string(min_value) + ")";
+    return false;
+  }
+  if (v < min_value) {
+    err = "invalid " + flag + " value '" + s + "' (expected integer >= " +
+          std::to_string(min_value) + ")";
+    return false;
+  }
+  out = static_cast<uint32_t>(v);
+  return true;
+}
+
+bool parse_tokens(const std::string& s, std::vector<uint32_t>& tokens, std::string& err) {
+  if (s.empty()) {
+    err = "invalid --tokens value '' (expected comma-separated token IDs)";
+    return false;
+  }
+  for (size_t p = 0; p < s.size();) {
+    size_t q = s.find(',', p);
+    if (q == std::string::npos) q = s.size();
+    std::string part = s.substr(p, q - p);
+    uint32_t tid = 0;
+    if (!parse_u32(part, 0, "--tokens item", tid, err)) return false;
+    tokens.push_back(tid);
+    if (q == s.size()) break;
+    p = q + 1;
+    if (p == s.size()) {
+      err = "invalid --tokens value '" + s + "' (trailing comma)";
+      return false;
+    }
+  }
+  return true;
+}
+
+std::string default_weights_path() {
+  if (const char* env_w = std::getenv("NEUTRINO_WEIGHTS"); env_w && *env_w) return env_w;
+  if (const char* env_r = std::getenv("NEUTRINO_ROOT"); env_r && *env_r) {
+    std::string root = env_r;
+    while (root.size() > 1 && root.back() == '/') root.pop_back();
+    return root + "/models/neutrino-2-mac.weights";
+  }
+  return "models/neutrino-2-mac.weights";
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
-  const char* env_w = std::getenv("NEUTRINO_WEIGHTS");
-  std::string weights = env_w ? env_w : "models/neutrino-2-mac.weights";
+  std::string weights = default_weights_path();
   uint32_t ctx = 8192;
   uint32_t threads = 8;
-  int bench = 0;
+  uint32_t bench = 0;
   bool want_logits = true;
   std::string backend = "auto";
   std::vector<uint32_t> tokens;
   for (int i = 1; i < argc; ++i) {
     std::string a = argv[i];
-    if (a == "--weights" && i + 1 < argc) weights = argv[++i];
-    else if (a == "--ctx" && i + 1 < argc) ctx = static_cast<uint32_t>(std::stoul(argv[++i]));
-    else if (a == "--threads" && i + 1 < argc) threads = static_cast<uint32_t>(std::stoul(argv[++i]));
-    else if (a == "--bench" && i + 1 < argc) bench = std::stoi(argv[++i]);
-    else if (a == "--no-logits") want_logits = false;
-    else if (a == "--backend" && i + 1 < argc) backend = argv[++i];
-    else if (a == "--tokens" && i + 1 < argc) {
-      std::string s = argv[++i];
-      for (size_t p = 0; p < s.size();) {
-        size_t q = s.find(',', p);
-        if (q == std::string::npos) q = s.size();
-        tokens.push_back(static_cast<uint32_t>(std::stoul(s.substr(p, q - p))));
-        p = q + 1;
-      }
-    } else {
-      std::fprintf(stderr, "unknown argument: %s\n", a.c_str());
-      return 2;
+    if (a == "-h" || a == "--help") {
+      print_usage(stdout);
+      return 0;
     }
+    if (a == "--version") {
+      std::printf("neutrino_cpu %s\n", kVersion);
+      return 0;
+    }
+    if (a == "--no-logits") {
+      want_logits = false;
+      continue;
+    }
+    if (a == "--weights" || a == "--ctx" || a == "--threads" || a == "--backend" ||
+        a == "--tokens" || a == "--bench") {
+      if (i + 1 >= argc) {
+        std::fprintf(stderr, "error: %s requires a value\nTry 'neutrino_cpu --help'.\n",
+                     a.c_str());
+        return 2;
+      }
+      std::string v = argv[++i];
+      std::string err;
+      if (a == "--weights") {
+        if (v.empty()) {
+          std::fprintf(stderr, "error: invalid --weights value '' (expected path)\n");
+          return 2;
+        }
+        weights = v;
+      } else if (a == "--ctx") {
+        if (!parse_u32(v, 2, a, ctx, err)) {
+          std::fprintf(stderr, "error: %s\n", err.c_str());
+          return 2;
+        }
+      } else if (a == "--threads") {
+        if (!parse_u32(v, 1, a, threads, err)) {
+          std::fprintf(stderr, "error: %s\n", err.c_str());
+          return 2;
+        }
+      } else if (a == "--backend") {
+        if (v != "auto" && v != "cpu" && v != "vulkan") {
+          std::fprintf(stderr,
+                       "error: invalid --backend value '%s' (expected auto, cpu, or vulkan)\n",
+                       v.c_str());
+          return 2;
+        }
+        backend = v;
+      } else if (a == "--tokens") {
+        if (!parse_tokens(v, tokens, err)) {
+          std::fprintf(stderr, "error: %s\n", err.c_str());
+          return 2;
+        }
+      } else if (a == "--bench") {
+        if (!parse_u32(v, 1, a, bench, err)) {
+          std::fprintf(stderr, "error: %s\n", err.c_str());
+          return 2;
+        }
+      }
+      continue;
+    }
+    std::fprintf(stderr, "error: unknown argument: %s\nTry 'neutrino_cpu --help'.\n", a.c_str());
+    return 2;
+  }
+
+  if (bench == 0 && tokens.empty()) {
+    std::fprintf(stderr,
+                 "error: --tokens ID,ID,... or --bench N is required\n"
+                 "Try 'neutrino_cpu --help'.\n");
+    return 2;
   }
 
   using clock = std::chrono::steady_clock;
@@ -113,7 +240,7 @@ int main(int argc, char** argv) {
     }
     eng.reset();
     auto w1 = clock::now();
-    for (int i = 0; i < bench; ++i) {
+    for (uint32_t i = 0; i < bench; ++i) {
       if (!eng.step(0, logits.data(), e)) {
         std::fprintf(stderr, "bench step failed: %s\n", e.c_str());
         return 1;
@@ -121,14 +248,9 @@ int main(int argc, char** argv) {
     }
     auto w2 = clock::now();
     double sec = std::chrono::duration<double>(w2 - w1).count();
-    std::printf("bench: %d steps, %.3f s, %.3f tok/s (%.2f ms/tok, warmup %.2f s), peak RSS %.0f MiB\n",
+    std::printf("bench: %u steps, %.3f s, %.3f tok/s (%.2f ms/tok, warmup %.2f s), peak RSS %.0f MiB\n",
                 bench, sec, bench / sec, sec / bench * 1000.0,
                 std::chrono::duration<double>(w1 - w0).count(), peak_rss_kb() / 1024.0);
-    return 0;
-  }
-
-  if (tokens.empty()) {
-    std::printf("No --tokens supplied; use --tokens 1,2,3 or --bench N\n");
     return 0;
   }
   std::vector<float> logits(w.cfg().unpadded_vocab_size);
