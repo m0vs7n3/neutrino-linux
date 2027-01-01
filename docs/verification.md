@@ -208,3 +208,52 @@ LOC, mostly explicit tests), which is 986 LOC above the 17,710 W0 baseline
 audit scanner the tree is 19,289 LOC in 73 files (-1,579 LOC, -8.92% saved vs
 W0; 4,235 LOC above target). Metrics are recorded in
 `docs/stats/ponytail_metrics.json`.
+
+## UX / DX follow-up (2027-01-01)
+
+Branch `improve/ux` on base `origin/master` `ad356c9`; implementation and
+regression tests in commit `0e352fb`, docs/metrics in the following commit.
+Changes: expected Python CLI startup errors (missing weights/lib, invalid
+weights file, API/value errors) print concise `neutrino: error: ...` messages
+and exit 1 without tracebacks (tracebacks remain behind `NEUTRINO_DEBUG=1`;
+config errors still exit 2); `inspect_weights.py` reports malformed containers
+with `ERROR: ...` and exit 2; `--help` computes runtime weights/lib defaults
+from `NEUTRINO_WEIGHTS`/`NEUTRINO_LIB`/`NEUTRINO_ROOT`, works without weights
+or the library, and lists all config keys/env vars; native `neutrino_cpu` has
+`--help`/`--version`, strict numeric/flag validation and required `--tokens`
+or `--bench` checks before weight loading, and resolves weights via
+`NEUTRINO_WEIGHTS`, `NEUTRINO_ROOT`, then the cwd-relative backward-compatible
+default; `chat`/`bench` gained `--system`, seed reporting to stderr and
+`--json` (with `bench --json` metrics), and `bench`/`chat` share message
+construction with consistent identity handling. Identity normalization rules
+and override behavior are documented in `docs/api.md`; stale CHANGELOG claims
+for missing Mermaid/TL;DR/in-page-nav content were corrected. No model output,
+parity, weights or default generation behavior changed.
+
+Offline verification on this environment (Linux/aarch64, external Release
+build in a separate build directory with the local Vulkan headers include
+path; built `libneutrino_ffi.so` and test binaries copied to gitignored
+`build/`; a sparse fake-weights file copied to gitignored `models/` for the
+fast server suite; no GPU or slow real-generation tests run):
+
+- `scripts/validate_shaders.sh`: PASS (all shaders compiled and `spirv-val` clean).
+- `build/test_kernels`: PASS (all synthetic kernels).
+- `tests/test_frontend.py`, `tests/test_fuzz.py`, `tests/test_security.py`: PASS.
+- `tests/test_harness.py --json build/test-report.json`: 6 passed, 0 failed,
+  3 skipped (307 adversarial Python checks, 114 HTTP fake-server checks,
+  8 portability checks; new CLI/help/native-CLI/seed/system checks included).
+- `scripts/deep_test.sh`: **391 passed, 0 failed** (openai validation 204, HTTP
+  hardening 116, prompt cache 28, weights loader 37, shader/source sanity 6;
+  unchanged count, all passed).
+- `NEUTRINO_SKIP_SLOW=1 tests/test_server.py`: 16 tests OK, 2 skipped.
+- `python3 tools/bullshit_scan.py --self-test`: `self-test OK (22 fixture
+  findings)`; `python3 tools/bullshit_scan.py . --check`: exits 0 with
+  `findings=0 suppressed=24`.
+
+Current product-source LOC at code commit `0e352fb`: 19,099 LOC in 72 files
+(the previous `ad356c9` tree was 18,696; this UX follow-up adds 403 LOC,
+mostly explicit tests), which is 1,389 LOC above the 17,710 W0 baseline
+(-7.84% saved) and 4,045 LOC above the 15,054 target. README is 219 lines;
+all Markdown is 3,163 lines. Including the 593-LOC audit scanner the tree is
+19,692 LOC in 73 files (-1,982 LOC, -11.19% saved vs W0; 4,638 LOC above
+target). Metrics are recorded in `docs/stats/ponytail_metrics.json`.

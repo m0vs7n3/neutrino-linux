@@ -6,7 +6,7 @@ server and compatibility summary. The documents below go deeper.
 | Document | What's inside |
 |---|---|
 | [Architecture](architecture.md) | End-to-end dataflow, 48-pass schedule, fused Vulkan stages, KV layouts, prompt-state snapshot, compute shaders, C ABI, streaming pipeline |
-| [API reference](api.md) | OpenAI-compatible endpoints, request/response schemas, streaming, errors, auth/CORS/host checks, queueing, configuration precedence |
+| [API reference](api.md) | OpenAI-compatible endpoints, request/response schemas, streaming, errors, auth/CORS/host checks, queueing, configuration precedence, CLI options, identity normalization |
 | [Format & compute spec](spec.md) | `FV51MAC1` container layout, tensor directory, model geometry, embedding tiers, R51 rotations, block attention residual, MoE routing and compute math |
 | [Compressed KV](compressed_kv.md) | Simplified per-token K4/V2 runtime format and how it differs from Fermion's reference `k4v2`/`k3v2` bitstream |
 | [Draft head notes](draft_head.md) | `Neutrino-2-Draft` (`FEAG3M01`/`FEAG3M02`) checkpoint notes; speculative decoding is **not implemented** |

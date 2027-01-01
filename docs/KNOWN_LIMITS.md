@@ -14,15 +14,16 @@ results/models trees) is counted with the same method documented in
 - W0 baseline: `17,710 LOC` (commit `f43e41b`).
 - C2 final product-source (`f894db5`): `17,187 LOC` in `72` files; the
   `improve/responses-stream` tree (`42e85a5`) added Responses streaming and is
-  `17,811 LOC` in `72` files (`624 LOC` added). The current
-  `improve/security-hardening` tree (`7d452e4`, based on `694f6cd`) adds the
-  verified security hardening and regression tests and is `18,696 LOC` in
-  `72` files (`885 LOC` added over `42e85a5`).
-- Current saved vs W0: `-986 LOC` (`-5.57%`, i.e. 986 LOC above baseline);
-  target is `15,054 LOC` (`-15%`), leaving a `3,642 LOC` gap (unchanged
+  `17,811 LOC` in `72` files (`624 LOC` added). The security-hardening tree
+  (`7d452e4` / base `ad356c9`) is `18,696 LOC` in `72` files (`885 LOC` added
+  over `42e85a5`). The current `improve/ux` tree (`0e352fb`, based on
+  `ad356c9`) adds CLI/UX fixes and regression tests and is `19,099 LOC` in
+  `72` files (`403 LOC` added over `18,696`).
+- Current saved vs W0: `-1,389 LOC` (`-7.84%`, i.e. 1,389 LOC above baseline);
+  target is `15,054 LOC` (`-15%`), leaving a `4,045 LOC` gap (unchanged
   target).
 - Including the mandated 593-LOC audit scanner (`tools/bullshit_scan.py`):
-  `19,289 LOC` in `73` files; `-1,579 LOC` (`-8.92%`) saved vs W0, `4,235 LOC`
+  `19,692 LOC` in `73` files; `-1,982 LOC` (`-11.19%`) saved vs W0, `4,638 LOC`
   above the target.
 - Target calculation reference: `15,054 LOC` is 85% of `17,710 LOC`.
 
