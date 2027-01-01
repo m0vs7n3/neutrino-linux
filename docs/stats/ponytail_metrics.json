@@ -4,40 +4,48 @@
   "provenance": {
     "method": "git-tracked hand-written source lines: .blood .c .h .cpp .hpp .m .mm .metal .cu .cuh .comp .inc .glsl .py .sh plus Makefile/CMakeLists.txt; excludes generated/vendored/assets/results/models/docs reference trees",
     "w0_commit": "f43e41b",
-    "final_source_commit": "f894db5",
-    "measured_on": "2026-12-29",
+    "final_source_commit": "7d452e443c9b88d7eb0a647e9cca5e6213352cf8",
+    "measured_on": "2027-01-01",
     "w0_loc": 17710,
     "target_reduction_pct": 15,
     "glsl_template_loc": 8,
     "loc_scope": "product and tooling source at final_source_commit, excluding the mandated audit scanner tools/bullshit_scan.py",
-    "scanner_loc_excluded": 593
+    "scanner_loc_excluded": 593,
+    "previous_final_source_commit": "42e85a5",
+    "feature_branch": "improve/security-hardening",
+    "base_commit": "694f6cd",
+    "security_hardening_added_loc": 885
   },
   "loc": {
     "w0": 17710,
-    "final": 17187,
-    "saved": 523,
-    "saved_pct": 2.95,
+    "final": 18696,
+    "saved": -986,
+    "saved_pct": -5.57,
     "target_15pct_loc": 15054,
-    "gap_above_target_loc": 2133,
+    "gap_above_target_loc": 3642,
     "files_w0": 68,
     "files_final": 72,
-    "final_including_scanner_loc": 17780,
+    "final_including_scanner_loc": 19289,
     "files_final_including_scanner": 73,
-    "saved_including_scanner_loc": -70,
-    "saved_including_scanner_pct": -0.4,
-    "gap_above_target_loc_including_scanner": 2726
+    "saved_including_scanner_loc": -1579,
+    "saved_including_scanner_pct": -8.92,
+    "gap_above_target_loc_including_scanner": 4235,
+    "followup_added_loc": 1509,
+    "c2_final_loc": 17187,
+    "previous_final_loc": 17811
   },
   "docs": {
     "readme_lines_w0": 768,
     "readme_lines_final": 217,
     "markdown_lines_w0": 3534,
-    "markdown_lines_final": 2803,
+    "markdown_lines_final": 3018,
     "doc_dup_lines_w0": 8,
     "doc_dup_paras_w0": 0,
     "doc_dup_lines_final": 2,
     "doc_dup_paras_final": 0,
     "comment_loc_pct_w0": 3.4,
-    "comment_loc_pct_final": 3.4
+    "comment_loc_pct_final": 3.4,
+    "markdown_lines_previous_final": 2907
   },
   "duplication": {
     "dup_function_groups_w0": 6,
@@ -56,27 +64,32 @@
     {
       "path": "tools/neutrino.py",
       "w0": 3283,
-      "final": 3148
+      "final": 3563,
+      "previous": 3382
     },
     {
       "path": "src/vulkan_backend.cpp",
       "w0": 2074,
-      "final": 2040
+      "final": 2040,
+      "previous": 2040
     },
     {
       "path": "tests/test_harness.py",
       "w0": 1851,
-      "final": 1694
+      "final": 1697,
+      "previous": 1697
     },
     {
       "path": "tests/test_deep.py",
       "w0": 1927,
-      "final": 1577
+      "final": 1577,
+      "previous": 1577
     },
     {
       "path": "src/kernels_cpu.cpp",
       "w0": 913,
-      "final": 909
+      "final": 926,
+      "previous": 909
     }
   ],
   "test_counts": {

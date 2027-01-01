@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
 """Fast hardening / validation tests (no model weights or GPU required)."""
+import os
+import stat
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -99,7 +102,91 @@ def main():
     a.effort = None
     a.max_tokens = None
     expect_config_error(lambda: n.resolve_settings(a), "kv_mode")
+    check_download_script()
     print("security hardening tests passed")
+
+
+def check_download_script():
+    script = ROOT / "scripts" / "download_weights.sh"
+    sha = "08112f22b4d24b6e71f2ea0b5f7dc01f086deab90045c36d524f78ea3a92e1e2"
+    with tempfile.TemporaryDirectory(prefix="n2-dl-") as td:
+        td = Path(td)
+        bin_dir = td / "bin"
+        bin_dir.mkdir()
+        curl_log = td / "curl.log"
+        fake_curl = bin_dir / "curl"
+        fake_curl.write_text(
+            "#!/bin/sh\n"
+            "out=\"\"\n"
+            "while [ $# -gt 0 ]; do\n"
+            "  if [ \"$1\" = \"-o\" ]; then shift; out=\"$1\"; fi\n"
+            "  shift\n"
+            "done\n"
+            "echo curl-called >> \"${DL_LOG}\"\n"
+            "printf 'partial-data' > \"$out\"\n"
+            "stat -c '%a %n' \"$out\" >> \"${DL_STAT}\"\n"
+            "if [ \"${FAKE_CURL_FAIL:-0}\" = 1 ]; then exit 22; fi\n"
+            "exit 0\n", encoding="utf-8")
+        fake_curl.chmod(0o755)
+        good_sha = bin_dir / "sha256sum"
+        env = {**os.environ, "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}",
+               "DL_LOG": str(curl_log), "DL_STAT": str(td / "stat.log")}
+
+        def run(dest):
+            return subprocess.run(["sh", str(script), str(dest)], env=env,
+                                  capture_output=True, text=True, timeout=15)
+
+        # symlink destination is refused and target untouched
+        models = td / "models"
+        models.mkdir()
+        target = td / "target.bin"
+        target.write_bytes(b"keep-me")
+        link = models / "neutrino-2-mac.weights"
+        link.symlink_to(target)
+        r = run(link)
+        assert r.returncode != 0 and "symlink" in r.stderr.lower(), (r.returncode, r.stderr)
+        assert target.read_bytes() == b"keep-me" and link.is_symlink()
+        assert not curl_log.exists(), "curl ran for symlink destination"
+        link.unlink()
+
+        # non-regular destination (directory) is refused
+        ddir = models / "dir.weights"
+        ddir.mkdir()
+        r = run(ddir)
+        assert r.returncode != 0 and "non-regular" in r.stderr.lower(), (r.returncode, r.stderr)
+        assert not curl_log.exists()
+
+        # failed curl cleans temp file, no predictable .part, mode 0600
+        dest = models / "neutrino-2-mac.weights"
+        r = subprocess.run(["sh", str(script), str(dest)], timeout=15,
+                           env={**env, "FAKE_CURL_FAIL": "1"},
+                           capture_output=True, text=True)
+        assert r.returncode != 0 and not dest.exists(), (r.returncode, r.stdout, r.stderr)
+        stat_lines = (td / "stat.log").read_text().splitlines()
+        assert len(stat_lines) == 1, stat_lines
+        mode, tmp_name = stat_lines[0].split(" ", 1)
+        assert mode == "600", mode
+        assert Path(tmp_name).parent == models, tmp_name
+        assert not tmp_name.endswith(".part"), tmp_name
+        assert not Path(tmp_name).exists(), "temporary file left behind"
+        assert list(models.iterdir()) == [ddir], list(models.iterdir())
+
+        # checksum mismatch removes temp and leaves destination absent
+        (td / "stat.log").unlink()
+        r = run(dest)
+        assert r.returncode != 0 and "sha256 mismatch" in r.stderr, (r.returncode, r.stderr)
+        assert not dest.exists()
+        assert not (td / "stat.log").read_text().splitlines()[0].split(" ", 1)[1] == str(dest)
+        assert list(models.iterdir()) == [ddir], list(models.iterdir())
+
+        # success path (fake curl + fake sha256sum): checksum then rename, mode 0600
+        ddir.rmdir()
+        good_sha.write_text(f"#!/bin/sh\nprintf '%s  %s\\n' '{sha}' \"$1\"\n", encoding="utf-8")
+        good_sha.chmod(0o755)
+        r = run(dest)
+        assert r.returncode == 0, (r.stdout, r.stderr)
+        assert dest.read_bytes() == b"partial-data" and stat.S_IMODE(dest.stat().st_mode) == 0o600
+        assert sorted(p.name for p in models.iterdir()) == [dest.name], list(models.iterdir())
 
 
 if __name__ == "__main__":

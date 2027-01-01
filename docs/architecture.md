@@ -464,6 +464,14 @@ connection). Key concurrency pieces:
   *before* trying to acquire the gate; waiters time out after
   `queue_timeout`, returning 429 `queue_timeout` + `Retry-After: 1`.
   `queue_timeout=0` fails immediately when busy.
+- **Validation budget**: prompt input text is checked against
+  `(max_seq - 1) * max_token_bytes` before Jinja/tokenization (400
+  `context_length_exceeded` when oversized), and body read/parse/validation/
+  tokenization holds one of `min(max_request_threads, 4)` validation slots;
+  raw body/text buffers are released promptly after JSON decoding.
+- **Queued disconnect**: gate waiters poll the socket (~0.2 s), free their
+  handler slot with status 499 on a closed client, and use one `100 Continue`
+  interim probe when FIN arrives so valid half-closed readers are not dropped.
 - **Request thread cap**: `request_slots = BoundedSemaphore(max_request_threads)`
   (default 32, CLI `--max-request-threads`, config `max_request_threads`,
   `1..512`). When no handler slot is free, the server replies immediately with
@@ -471,15 +479,19 @@ connection). Key concurrency pieces:
   connection; this protects the process from unbounded handler threads
   independently of the generation queue.
 - **Cancellation**: for streaming requests, a monitor thread watches the
-  client socket; if the client disconnects, or an SSE write fails, the request
-  cancel flag is set, the generator closes between steps, and both engine lock
-  and queue slot are released in `finally`.
+  client socket; a read-side FIN is tolerated as a possible TCP half-close,
+  while reset or SSE write failure sets the request cancel flag, the generator
+  closes between steps, and both engine lock and queue slot are released in
+  `finally`. Server-side cancellation while the client is still connected emits
+  a sanitized terminal SSE `error` event (`code: "cancelled"`) before ending
+  the stream. A full close during a long silent non-streaming prefill is only
+  noticed on the next write/response (documented TCP limitation).
 - **Endpoints**: `/health`, `/v1/health`, `/metrics` (no auth); `/v1/models`,
   `/models`, `/v1/models/neutrino-2`; `/v1/chat/completions` and
   `/chat/completions`; `/v1/completions` and `/completions`;
-  `/v1/responses` and `/responses` (non-streaming only; `stream:true` → 501);
-  `/`; `OPTIONS` CORS preflight. SSE event order and error envelopes are
-  documented in [`api.md`](api.md).
+  `/v1/responses` and `/responses` (non-streaming JSON or Responses-style
+  named SSE events); `/`; `OPTIONS` CORS preflight. SSE event order and error
+  envelopes are documented in [`api.md`](api.md).
 - **Auth/CORS/logging/metrics**: optional Bearer/`X-API-Key` check on
   `/v1/*` except health/metrics; foreign `Origin` and unknown `Host` refused
   unless allowed; `X-Request-ID` echo/generation; stderr request log (plain or

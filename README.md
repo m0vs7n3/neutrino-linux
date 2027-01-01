@@ -62,7 +62,7 @@ sha256sum models/neutrino-2-mac.weights
 ```
 
 The native engine loads and structurally validates the container (magic,
-manifest, tensor dtypes/shapes/bounds/duplicates), while the SHA-256 hash is
+manifest numbers, tensor dtypes/shapes/bounds/duplicates, embedding tables), while the SHA-256 hash is
 verified by `scripts/download_weights.sh`, `tools/inspect_weights.py --verify-sha256`,
 or the manual `sha256sum` above. Build outputs:
 `build/neutrino_cpu`, `build/libneutrino_ffi.so`, and
@@ -91,14 +91,14 @@ or `--bench 16` (token IDs in, logits/timings out).
 ## OpenAI-compatible server
 
 `neutrino serve` listens on `127.0.0.1:8000` by default. Endpoints:
-`POST /v1/chat/completions`, `POST /v1/completions`, non-streaming
-`POST /v1/responses` (`stream: true` → 501), `GET /v1/models`,
-`GET /health` + `/v1/health`, `GET /metrics`, and `GET /`. Streaming SSE is
-live token-by-token; tool-call parsing, stop strings, Bearer auth, CORS/Host
-checks, a bounded single-generation slot with queue timeout/429, cancellation,
-JSON request logs, TOML config and a systemd user unit are supported. Full
-schema, error envelopes and config precedence:
-[`docs/api.md`](docs/api.md).
+`POST /v1/chat/completions`, `POST /v1/completions`, streaming and
+non-streaming `POST /v1/responses` (OpenAI Responses SSE events, no `[DONE]`),
+`GET /v1/models`, `GET /health` + `/v1/health`, `GET /metrics`, and `GET /`.
+Streaming SSE is live token-by-token; tool-call parsing, stop strings, Bearer
+auth, CORS/Host checks, a bounded single-generation slot with queue timeout/429,
+cancellation, JSON request logs, TOML config and a systemd user unit are
+supported. Full schema, exact Responses event set, error envelopes and config
+precedence: [`docs/api.md`](docs/api.md).
 
 ```bash
 curl -s http://127.0.0.1:8000/v1/chat/completions -H 'Content-Type: application/json' \
@@ -180,8 +180,8 @@ Guidelines and code map: [`CONTRIBUTING.md`](CONTRIBUTING.md).
 - **Speculative decoding is not implemented.** `Neutrino-2-Draft` (`FEAG3M01`/`FEAG3M02`) is specified in [`docs/draft_head.md`](docs/draft_head.md); `spec_active` is always `false`.
 - **No exact Fermion `k4v2`/`k3v2` bitstream compatibility.** The runtime uses the simplified per-token K4/V2 format ([`docs/compressed_kv.md`](docs/compressed_kv.md)); `--kv-mode fp16` / `N2_KV_MODE=fp16` is for A/B comparison and does not fit 131K on 14 GiB.
 - **Long-context evidence is position-stepped kernel checks plus a real 8K needle run**; full 16K–131K prefills were not run end-to-end, and prefill is sequential (no batched/GEMM frame).
-- **`/v1/responses` is non-streaming only**; tool calls are parsed, not forced with constrained decoding; repetition stopping is heuristic.
-- **Single generation slot** behind a bounded queue; **one model process at a time** on 14 GiB; peak RSS is ~7.6–9.4 GiB across 16K–131K contexts.
+- **Tool calls are parsed, not forced** with constrained decoding; repetition stopping is heuristic. `/v1/responses` supports both non-streaming JSON and SSE streaming ([`docs/api.md`](docs/api.md)).
+- **Single generation slot** behind a bounded queue; **one model process at a time** on 14 GiB; peak RSS is ~7.6–9.4 GiB across 16K–131K contexts. TCP half-close readers are tolerated (see `docs/KNOWN_LIMITS.md`).
 - **Aurora firmware incident:** an earlier build crashed GPU firmware on a long prefill; the final suite ran cleanly after reboot ([`docs/troubleshooting.md`](docs/troubleshooting.md)).
 
 ## Documentation map

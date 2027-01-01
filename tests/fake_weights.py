@@ -65,11 +65,20 @@ def tensors():
         yield P + "moe.meta", u4, [128, 4]
 
 
-def write(path, rank=4, offset=0, config={}, **damage):
-    """rank, offset: of every MoE expert. config: wrong model numbers. damage: tensor name (_ for .) = (offset, bytes)."""
+def write(path, rank=4, offset=0, config={}, tier=None, row=None, **damage):
+    """rank, offset: of every MoE expert. config: wrong model numbers.
+    tier/row: optional {token_index: value} embedding-table overrides (tables get dedicated offsets).
+    damage: tensor name (_ for .) = (offset, bytes)."""
+    dedicated = tier is not None or row is not None
+    tier_off = END + 4096
+    row_off = tier_off + ((VOCAB + 4095) // 4096) * 4096
     entries = []
     for name, kind, shape in tensors():
         off = META if name.endswith("moe.meta") else PERM if name == "head.inv_perm" else ZERO
+        if dedicated and name == "embed.tier_of_tok":
+            off = tier_off
+        elif dedicated and name == "embed.row_of_tok":
+            off = row_off
         if name.replace(".", "_") in damage:
             off, size = damage[name.replace(".", "_")]
             shape = [size // SIZE[kind]]
@@ -77,12 +86,26 @@ def write(path, rank=4, offset=0, config={}, **damage):
     head = json.dumps({"format": "fermion_v51_mac_v1", "config": {"text_config": {"local_layer_ids": LOCAL, **config}},
                        "attn_bits": {f"L{L:02d}.{n}": 5 if 6 <= L < 18 else 4 for L in range(24) for n in "kv"},
                        "embed_meta": {"tail_r": 7}, "entries": entries}).encode()
-    assert len(head) < META - 16
+    assert len(head) < min(META, tier_off) - 16
     with open(path, "wb") as f:
         f.write(b"FV51MAC1" + struct.pack("<Q", len(head)) + head)
         f.seek(META); f.write(struct.pack("<4I", rank, rank, offset, offset) * 128)
         f.seek(PERM); f.write(struct.pack(f"<{VOCAB}I", *range(VOCAB)))
         f.truncate(END)
+        if dedicated:
+            tbuf = bytearray(VOCAB)
+            rbuf = bytearray(4 * VOCAB)
+            for idx, val in (tier or {}).items():
+                if not (0 <= idx < VOCAB and 0 <= int(val) <= 255):
+                    raise ValueError("bad tier override")
+                tbuf[idx] = int(val)
+            for idx, val in (row or {}).items():
+                if not (0 <= idx < VOCAB and 0 <= int(val) <= 0xFFFFFFFF):
+                    raise ValueError("bad row override")
+                struct.pack_into("<I", rbuf, idx * 4, int(val))
+            f.seek(tier_off); f.write(tbuf)
+            f.seek(row_off); f.write(rbuf)
+            f.truncate(row_off + len(rbuf))
 
 
 BAD = {

@@ -3,8 +3,9 @@
 ## Provenance and method
 
 - Scope: git-tracked hand-written source and documentation in this repository.
-  W0 reference commit `f43e41b`; final source commit `f894db5` on `polish/C2`
-  (C2 follow-up to `79f7196`; docs-only commits do not change source counts).
+  W0 reference commit `f43e41b`; final source commit `42e85a5` on
+  `improve/responses-stream` (Responses streaming follow-up on top of C2
+  `f894db5`, which had 17,187 LOC; docs-only commits do not change source counts).
 - LOC definition: physical lines in git-tracked `.blood`, `.c`, `.h`, `.cpp`,
   `.hpp`, `.m`, `.mm`, `.metal`, `.cu`, `.cuh`, `.comp`, `.inc`, `.glsl`, `.py`,
   `.sh` files plus `Makefile` and `CMakeLists.txt`, excluding generated,
@@ -27,20 +28,22 @@
 
 | Metric | W0 | Final |
 |---|---:|---:|
-| Hand-written LOC | 17,710 LOC | 17,187 LOC |
-| Hand-written LOC incl. scanner (73 files, final tree) | 17,710 LOC | 17,780 LOC (-0.40% saved — gap 2,726 LOC) |
+| Hand-written LOC | 17,710 LOC | 17,811 LOC |
+| Hand-written LOC incl. scanner (73 files, final tree) | 17,710 LOC | 18,404 LOC (-3.92% saved — gap 3,350 LOC) |
 | Source files | 68 | 72 |
 | README lines | 768 lines | 217 lines |
-| All Markdown lines | 3,534 lines | 2,803 lines |
+| All Markdown lines | 3,534 lines | 2,907 lines |
 | Duplicate function groups / raw repeated-body lines | 6 / 27 | 1 / 3 |
 | Repeated 5-line windows / upper duplicate lines | 104 / 1,650 | 43 / 520 |
 | Dead private symbols | 0 | 0 |
 | Documentation duplicate lines / paragraphs | 8 / 0 | 2 / 0 |
 | Comment/LOC ratio | 3.4 percent | 3.4 percent |
 
-Saved 523 LOC (2.95% of baseline). **GAP against the target**: 2,133 LOC above
+C2 (`f894db5`) had saved 523 LOC (2.95% of baseline). The Responses streaming
+follow-up (`42e85a5`) adds 624 LOC, so the current final tree is 101 LOC above
+the W0 baseline (-0.57% saved). **GAP against the target**: 2,757 LOC above
 the 15 percent target. Including the mandated 593-LOC audit scanner, the final
-tree is 17,780 LOC (-0.40% saved), 2,726 LOC above target. The repository is
+tree is 18,404 LOC (-3.92% saved), 3,350 LOC above target. The repository is
 honest about this gap; it is not a claimed success.
 
 Verification evidence retained: 391 offline checks in the deep regression suite
@@ -50,12 +53,12 @@ removed to manufacture line-count savings.
 
 ## Largest final files (W0 -> final)
 
-- `tools/neutrino.py`: 3,283 -> 3,148 LOC — single-file CLI/tokenizer/parser,
-  validation, OpenAI-compatible HTTP/SSE server and config (intentional for the
-  self-contained installer layout).
+- `tools/neutrino.py`: 3,283 -> 3,382 LOC — single-file CLI/tokenizer/parser,
+  validation, OpenAI-compatible HTTP/SSE server (including Responses streaming)
+  and config (intentional for the self-contained installer layout).
 - `src/vulkan_backend.cpp`: 2,074 -> 2,040 LOC — Vulkan device/pipeline/graph and
   fallback state in one translation unit.
-- `tests/test_harness.py`: 1,851 -> 1,694 LOC — fake-engine API/CLI and HTTP
+- `tests/test_harness.py`: 1,851 -> 1,697 LOC — fake-engine API/CLI and HTTP
   regression suite with a stable JSON report schema.
 - `tests/test_deep.py`: 1,927 -> 1,577 LOC — offline regression and security
   scenarios.
@@ -66,6 +69,11 @@ The four files above the 1,500-line review threshold are justified in
 
 ## Accepted changes, remaining cuts and rejected cuts
 
+- Accepted follow-up (`42e85a5`): OpenAI Responses API `stream: true` named SSE
+  implementation in `tools/neutrino.py` with fake-engine regression coverage in
+  `tests/test_frontend.py` / `tests/test_support.py`; documentation and
+  allowlist updates. No model output, parity, weights or existing entrypoints
+  changed.
 - Accepted in C2 (`79f7196`): `g_head_t3.comp` `HEAD4` macro collapse (SPIR-V
   canonical-equivalent), shared `slot_to_phys`/`cos_sim` helpers, shared
   SSE/env helpers in `tests/test_support.py`, and shared validation/response
@@ -80,6 +88,6 @@ The four files above the 1,500-line review threshold are justified in
   register/performance risk); removing compatibility wrappers, docs or benchmark
   data; excluding `.glsl` helper templates from canonical LOC; and any
   weight-format or parity-output change.
-- Honest gap: closing 2,133 LOC would require rewriting dense assertion suites
-  or code-golfing production code, which was rejected under the no-test-loss
-  constraint.
+- Honest gap: closing the current 2,757 LOC gap (3,350 including scanner) would
+  require rewriting dense assertion suites or code-golfing production code,
+  which was rejected under the no-test-loss constraint.

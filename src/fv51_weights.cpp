@@ -6,7 +6,9 @@
 #include <unistd.h>
 
 #include <cctype>
+#include <cerrno>
 #include <cmath>
+#include <limits>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -73,8 +75,37 @@ struct JVal {
   const Obj& as_obj() const { return std::get<Obj>(v); }
   const Arr& as_arr() const { return std::get<Arr>(v); }
   double as_num() const { return std::get<double>(v); }
-  uint64_t as_u64() const { return static_cast<uint64_t>(std::llround(std::get<double>(v))); }
-  int64_t as_i64() const { return static_cast<int64_t>(std::llround(std::get<double>(v))); }
+  // Manifest integers must be finite, integral and exactly representable.
+  bool to_u64(uint64_t& out) const {
+    if (!is_num()) return false;
+    const double d = as_num();
+    if (!std::isfinite(d) || d < 0.0 || d > 9007199254740991.0 || std::floor(d) != d)
+      return false;
+    out = static_cast<uint64_t>(d);
+    return true;
+  }
+  bool to_i64(int64_t& out) const {
+    if (!is_num()) return false;
+    const double d = as_num();
+    if (!std::isfinite(d) || d < -9007199254740991.0 || d > 9007199254740991.0 ||
+        std::floor(d) != d)
+      return false;
+    out = static_cast<int64_t>(d);
+    return true;
+  }
+  bool to_u32(uint32_t& out) const {
+    uint64_t v = 0;
+    if (!to_u64(v) || v > std::numeric_limits<uint32_t>::max()) return false;
+    out = static_cast<uint32_t>(v);
+    return true;
+  }
+  bool to_finite_double(double& out) const {
+    if (!is_num()) return false;
+    const double d = as_num();
+    if (!std::isfinite(d)) return false;
+    out = d;
+    return true;
+  }
   const std::string& as_str() const { return std::get<std::string>(v); }
   const JVal* get(const std::string& k) const {
     if (!is_obj()) return nullptr;
@@ -223,13 +254,42 @@ class JsonParser {
       return true;
     }
     if (c == '-' || std::isdigit(static_cast<unsigned char>(c))) {
-      char* end = nullptr;
-      double val = std::strtod(s_ + p_, &end);
-      if (end == s_ + p_) {
+      const size_t start = p_;
+      if (s_[p_] == '-') ++p_;
+      if (p_ >= n_ || !std::isdigit(static_cast<unsigned char>(s_[p_]))) {
         err = "bad number";
         return false;
       }
-      p_ = static_cast<size_t>(end - s_);
+      if (s_[p_] == '0') {
+        ++p_;
+      } else {
+        while (p_ < n_ && std::isdigit(static_cast<unsigned char>(s_[p_]))) ++p_;
+      }
+      if (p_ < n_ && s_[p_] == '.') {
+        ++p_;
+        if (p_ >= n_ || !std::isdigit(static_cast<unsigned char>(s_[p_]))) {
+          err = "bad number";
+          return false;
+        }
+        while (p_ < n_ && std::isdigit(static_cast<unsigned char>(s_[p_]))) ++p_;
+      }
+      if (p_ < n_ && (s_[p_] == 'e' || s_[p_] == 'E')) {
+        ++p_;
+        if (p_ < n_ && (s_[p_] == '+' || s_[p_] == '-')) ++p_;
+        if (p_ >= n_ || !std::isdigit(static_cast<unsigned char>(s_[p_]))) {
+          err = "bad number";
+          return false;
+        }
+        while (p_ < n_ && std::isdigit(static_cast<unsigned char>(s_[p_]))) ++p_;
+      }
+      const std::string num(s_ + start, p_ - start);
+      errno = 0;
+      char* end = nullptr;
+      const double val = std::strtod(num.c_str(), &end);
+      if (end != num.c_str() + num.size() || !std::isfinite(val)) {
+        err = "non-finite or invalid number";
+        return false;
+      }
       out.v = val;
       return true;
     }
@@ -407,62 +467,101 @@ bool FV51Weights::load(const std::string& path, std::string& err) {
     return false;
   }
 
-  // Parse config
+  // Parse config (strict finite integral values; malformed numbers fail closed).
+  auto bad_num = [&](const char* what) -> bool {
+    err = std::string("malformed manifest: invalid numeric value for ") + what;
+    return false;
+  };
+  auto get_u32 = [&](const JVal* obj, const char* k, uint32_t& dst) -> bool {
+    const JVal* v = obj->get(k);
+    if (!v) return true;
+    return v->to_u32(dst) ? true : bad_num(k);
+  };
+  auto get_f32 = [&](const JVal* obj, const char* k, float& dst) -> bool {
+    const JVal* v = obj->get(k);
+    if (!v) return true;
+    double d = 0.0;
+    if (!v->to_finite_double(d) || !std::isfinite(static_cast<float>(d))) return bad_num(k);
+    dst = static_cast<float>(d);
+    return true;
+  };
   if (auto* config = root.get("config")) {
-    if (auto* e = config->get("eos_token_id")) cfg_.eos_token_id = static_cast<uint32_t>(e->as_u64());
+    if (!config->is_obj()) {
+      err = "malformed manifest: config must be an object";
+      return false;
+    }
+    if (!get_u32(config, "eos_token_id", cfg_.eos_token_id)) return false;
     if (auto* tc = config->get("text_config")) {
-      auto getu = [&](const char* k, uint32_t& dst) {
-        if (auto* v = tc->get(k); v && v->is_num()) dst = static_cast<uint32_t>(v->as_u64());
-      };
-      auto getf = [&](const char* k, float& dst) {
-        if (auto* v = tc->get(k); v && v->is_num()) dst = static_cast<float>(v->as_num());
-      };
-      getu("hidden_size", cfg_.hidden_size);
-      getu("num_hidden_layers", cfg_.num_hidden_layers);
-      getu("num_attention_heads", cfg_.num_attention_heads);
-      getu("num_key_value_heads", cfg_.num_key_value_heads);
-      getu("head_dim", cfg_.head_dim);
-      getu("d_rel", cfg_.d_rel);
-      getu("rel_extent", cfg_.rel_extent);
-      getu("sliding_window_size", cfg_.sliding_window_size);
-      getu("sconv_kernel_size", cfg_.sconv_kernel_size);
-      getu("n_layers_per_attn_res_block", cfg_.n_layers_per_attn_res_block);
-      getu("n_routed_experts", cfg_.n_routed_experts);
-      getu("num_experts_per_tok", cfg_.num_experts_per_tok);
-      getu("intermediate_size", cfg_.intermediate_size);
-      getu("unpadded_vocab_size", cfg_.unpadded_vocab_size);
-      getf("rms_norm_eps", cfg_.rms_norm_eps);
-      getf("qk_l2_clip_threshold", cfg_.qk_l2_clip);
-      getf("rel_l2_clip_threshold", cfg_.rel_l2_clip);
-      getf("log_scaling_n_floor", cfg_.log_scaling_n_floor);
-      getf("log_scaling_alpha", cfg_.log_scaling_alpha);
-      getf("final_logit_softcapping", cfg_.final_logit_softcap);
-      getf("mlp_gate_softcap", cfg_.mlp_gate_softcap);
-      getf("mlp_up_softcap", cfg_.mlp_up_softcap);
-      getf("route_scale", cfg_.route_scale);
-      if (auto* lli = tc->get("local_layer_ids"); lli && lli->is_arr()) {
+      if (!tc->is_obj()) {
+        err = "malformed manifest: text_config must be an object";
+        return false;
+      }
+      for (const auto& [k, dst] : std::initializer_list<std::pair<const char*, uint32_t*>>{
+               {"hidden_size", &cfg_.hidden_size}, {"num_hidden_layers", &cfg_.num_hidden_layers},
+               {"num_attention_heads", &cfg_.num_attention_heads},
+               {"num_key_value_heads", &cfg_.num_key_value_heads}, {"head_dim", &cfg_.head_dim},
+               {"d_rel", &cfg_.d_rel}, {"rel_extent", &cfg_.rel_extent},
+               {"sliding_window_size", &cfg_.sliding_window_size},
+               {"sconv_kernel_size", &cfg_.sconv_kernel_size},
+               {"n_layers_per_attn_res_block", &cfg_.n_layers_per_attn_res_block},
+               {"n_routed_experts", &cfg_.n_routed_experts},
+               {"num_experts_per_tok", &cfg_.num_experts_per_tok},
+               {"intermediate_size", &cfg_.intermediate_size},
+               {"unpadded_vocab_size", &cfg_.unpadded_vocab_size}}) {
+        if (!get_u32(tc, k, *dst)) return false;
+      }
+      for (const auto& [k, dst] : std::initializer_list<std::pair<const char*, float*>>{
+               {"rms_norm_eps", &cfg_.rms_norm_eps},
+               {"qk_l2_clip_threshold", &cfg_.qk_l2_clip},
+               {"rel_l2_clip_threshold", &cfg_.rel_l2_clip},
+               {"log_scaling_n_floor", &cfg_.log_scaling_n_floor},
+               {"log_scaling_alpha", &cfg_.log_scaling_alpha},
+               {"final_logit_softcapping", &cfg_.final_logit_softcap},
+               {"mlp_gate_softcap", &cfg_.mlp_gate_softcap},
+               {"mlp_up_softcap", &cfg_.mlp_up_softcap},
+               {"route_scale", &cfg_.route_scale}}) {
+        if (!get_f32(tc, k, *dst)) return false;
+      }
+      if (auto* lli = tc->get("local_layer_ids")) {
+        if (!lli->is_arr()) {
+          err = "malformed manifest: local_layer_ids must be an array";
+          return false;
+        }
         cfg_.local_layer_mask = 0;
         for (const auto& id : lli->as_arr()) {
-          uint32_t lid = static_cast<uint32_t>(id.as_u64());
+          uint32_t lid = 0;
+          if (!id.to_u32(lid)) return bad_num("local_layer_ids");
           if (lid < 32) cfg_.local_layer_mask |= (1u << lid);
         }
       }
-      if (auto* lc = tc->get("loop_config"); lc && lc->is_obj()) {
-        if (auto* v = lc->get("core_start")) cfg_.core_start = static_cast<uint32_t>(v->as_u64());
-        if (auto* v = lc->get("core_end")) cfg_.core_end = static_cast<uint32_t>(v->as_u64());
-        if (auto* v = lc->get("num_passes")) cfg_.num_loop_passes = static_cast<uint32_t>(v->as_u64());
-        if (auto* v = lc->get("gate_rank")) cfg_.gate_rank = static_cast<uint32_t>(v->as_u64());
+      if (auto* lc = tc->get("loop_config")) {
+        if (!lc->is_obj()) {
+          err = "malformed manifest: loop_config must be an object";
+          return false;
+        }
+        if (!get_u32(lc, "core_start", cfg_.core_start)) return false;
+        if (!get_u32(lc, "core_end", cfg_.core_end)) return false;
+        if (!get_u32(lc, "num_passes", cfg_.num_loop_passes)) return false;
+        if (!get_u32(lc, "gate_rank", cfg_.gate_rank)) return false;
       }
     }
   }
   if (auto* hm = root.get("head_meta")) {
-    if (auto* v = hm->get("n4")) cfg_.head_n4 = static_cast<uint32_t>(v->as_u64());
-    if (auto* v = hm->get("n3")) cfg_.head_n3 = static_cast<uint32_t>(v->as_u64());
-    if (auto* v = hm->get("nt")) cfg_.head_nt = static_cast<uint32_t>(v->as_u64());
-    if (auto* v = hm->get("n0")) cfg_.head_n0 = static_cast<uint32_t>(v->as_u64());
+    if (!hm->is_obj()) {
+      err = "malformed manifest: head_meta must be an object";
+      return false;
+    }
+    if (!get_u32(hm, "n4", cfg_.head_n4)) return false;
+    if (!get_u32(hm, "n3", cfg_.head_n3)) return false;
+    if (!get_u32(hm, "nt", cfg_.head_nt)) return false;
+    if (!get_u32(hm, "n0", cfg_.head_n0)) return false;
   }
   if (auto* em = root.get("embed_meta")) {
-    if (auto* v = em->get("tail_r")) cfg_.embed_tail_r = static_cast<uint32_t>(v->as_u64());
+    if (!em->is_obj()) {
+      err = "malformed manifest: embed_meta must be an object";
+      return false;
+    }
+    if (!get_u32(em, "tail_r", cfg_.embed_tail_r)) return false;
   }
   // The kernels are written for exactly these numbers; others would read outside the tensors.
   using C = ModelConfig;
@@ -506,12 +605,17 @@ bool FV51Weights::load(const std::string& path, std::string& err) {
     }
     const std::string& name = nm->as_str();
     TensorView tv;
-    if (off->as_num() < 0 || nb->as_num() < 0) {
+    int64_t off_i = 0, nb_i = 0;
+    if (!off->to_i64(off_i) || !nb->to_i64(nb_i)) {
+      err = "malformed offset/size in manifest: " + name;
+      return false;
+    }
+    if (off_i < 0 || nb_i < 0) {
       err = "negative offset/size in manifest: " + name;
       return false;
     }
-    tv.offset = off->as_u64();
-    tv.nbytes = nb->as_u64();
+    tv.offset = static_cast<uint64_t>(off_i);
+    tv.nbytes = static_cast<uint64_t>(nb_i);
     tv.dtype = dt->as_str();
     const uint64_t payload_start = 16u + hdr_len;
     if (tv.offset < payload_start ||
@@ -528,12 +632,9 @@ bool FV51Weights::load(const std::string& path, std::string& err) {
     const uint64_t elem = dtype_size(tv.dtype);
     uint64_t shape_elems = 1;
     for (const auto& d : sh->as_arr()) {
-      if (!d.is_num() || d.as_num() < 1) {
-        err = "bad shape of tensor " + name;
-        return false;
-      }
-      const int64_t dim = d.as_i64();
-      if (dim <= 0 || shape_elems > map_size_ / static_cast<uint64_t>(dim)) {
+      int64_t dim = 0;
+      if (!d.to_i64(dim) || dim <= 0 ||
+          shape_elems > map_size_ / static_cast<uint64_t>(dim)) {
         err = "bad shape of tensor " + name;
         return false;
       }
@@ -568,6 +669,23 @@ bool FV51Weights::load(const std::string& path, std::string& err) {
   // Embed
   auto* t = req("embed.tier_of_tok"); if (!t) return false; embed_.tier_of_tok = t->u8();
   t = req("embed.row_of_tok");        if (!t) return false; embed_.row_of_tok = t->u32();
+  // Every token must map to a supported tier and a row that exists in that tier's table.
+  for (uint32_t i = 0; i < kEmbedVocabSize; ++i) {
+    const uint32_t tier = embed_.tier_of_tok[i];
+    if (tier > 3) {
+      err = "malformed weights: embed.tier_of_tok[" + std::to_string(i) + "]=" +
+            std::to_string(tier) + " (expected 0..3)";
+      return false;
+    }
+    const uint32_t row = embed_.row_of_tok[i];
+    const uint32_t limit = embed_row_limit(tier);
+    if (row >= limit) {
+      err = "malformed weights: embed.row_of_tok[" + std::to_string(i) + "]=" +
+            std::to_string(row) + " out of range for tier " + std::to_string(tier) +
+            " (limit " + std::to_string(limit) + ")";
+      return false;
+    }
+  }
   t = req("embed.q4_q");              if (!t) return false; embed_.q4_q = t->u8();
   t = req("embed.q4_sc");             if (!t) return false; embed_.q4_sc = t->f16();
   t = req("embed.q3_q");              if (!t) return false; embed_.q3_q = t->u8();
@@ -694,7 +812,11 @@ bool FV51Weights::load(const std::string& path, std::string& err) {
     lw.is_loop = cfg_.is_loop(L);
     lw.kv_is_nf5 = false;
     if (attn_bits) {
-      if (auto* b = attn_bits->get(LP + "k")) lw.kv_is_nf5 = (b->as_u64() == 5);
+      if (auto* b = attn_bits->get(LP + "k")) {
+        uint64_t bits = 0;
+        if (!b->to_u64(bits)) return bad_num("attn_bits");
+        lw.kv_is_nf5 = (bits == 5);
+      }
     }
 
     t = req(LP + "sg.attn_in"); if (!t) return false; lw.sg_attn_in = t->f32();

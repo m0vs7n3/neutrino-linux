@@ -22,7 +22,10 @@ The weights are **not** in git (`models/*.weights` is ignored) and are not
 redistributed. Obtain the real checkpoint under the Fermion Community License
 (see [`NOTICE`](../NOTICE)) — `scripts/download_weights.sh` fetches it from
 the `FermionResearch/Neutrino-2` distribution (override with
-`NEUTRINO_WEIGHTS_URL`), resumes partial downloads, and checks the SHA-256.
+`NEUTRINO_WEIGHTS_URL`) into a private `mktemp` file in the destination
+directory (mode 0600, removed on failure/interrupt; not resumable across runs),
+refuses symlink/non-regular destinations, and verifies the SHA-256 before the
+atomic rename.
 You can also place an existing file at `models/neutrino-2-mac.weights`
 relative to the repo root, pass `--weights PATH`, or set `NEUTRINO_WEIGHTS`.
 The Python frontend resolves the default relative to the repo root (or

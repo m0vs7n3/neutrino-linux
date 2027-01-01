@@ -58,9 +58,22 @@ Usually out of scope:
   rejected (`--allowed-host` permits reverse-proxy hostnames).
 - Request bodies are capped (`--max-body-bytes`, default 32 MiB), handler
   threads are bounded, and the single generation slot uses a queue timeout.
+- Prompt text is checked against a context-derived character budget before
+  Jinja rendering/tokenization; concurrent validation (body read/parse/
+  validate/tokenize) is capped at `min(max_request_threads, 4)`, and raw
+  body/text buffers are released promptly after JSON parsing.
 - Ambiguous/duplicate `Content-Length`/`Transfer-Encoding` framing, invalid
   JSON, non-finite numbers and malformed headers are rejected.
+- Queued requests poll for a closed client and release their handler slot; a
+  valid TCP half-closed reader is not cancelled (one legal `100 Continue`
+  interim probe only when queue wait sees FIN), and server-side cancellation
+  emits a sanitized terminal SSE error event when the client is still present.
 - Weights are loaded read-only from a user-supplied path and validated before
-  execution; download checksum is verified before the final rename.
+  execution: manifest numbers must be finite and integral in range, tensor
+  bounds/shapes are checked, and every `embed.tier_of_tok`/`embed.row_of_tok`
+  entry must map to an existing row in tiers 0/1/2/3; decode repeats the
+  bounds check defensively. Download writes a mode-0600 `mktemp` file in the
+  destination directory, removes it on failure/interrupt, refuses symlink or
+  non-regular destinations, and verifies SHA-256 before the atomic rename.
 - After an engine/GPU failure the server reports `/health` 503 and exits so a
   supervisor (e.g. systemd `Restart=on-failure`) can restart it.

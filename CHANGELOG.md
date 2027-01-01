@@ -2,6 +2,13 @@
 
 ## Unreleased — repository polish
 
+- Added streaming for `POST /v1/responses` (`stream: true`): OpenAI
+  Responses-style named SSE events with sequence numbers, output/content/item
+  indices, reasoning summary and tool-call argument events, `response.completed`
+  (or `response.incomplete` on max-output-token truncation), usage and
+  sanitized `error` events without `[DONE]`; non-streaming response shape is
+  unchanged. Fake-engine coverage was added in `tests/test_frontend.py` /
+  `tests/test_support.py`, and docs/allowlist/verification metrics were synced.
 - Added an original MIT-licensed SVG hero banner (`assets/brand/banner.svg`),
   CI/release/platform/Vulkan/Python/license badges, a quickstart TL;DR,
   in-page navigation, Mermaid architecture diagram and documentation map.

@@ -34,12 +34,6 @@ must be fixed, not allowlisted. Expired entries fail the scanner.
 - expiry: 2027-06-30
 - rule: not_implemented
 
-## tools/neutrino.py
-- reason: Explicit HTTP 501 for unsupported /v1/responses streaming; honest API disclosure, not a stub.
-- owner: m0vs7n3
-- expiry: 2027-06-30
-- rule: not_implemented
-
 ## tests/test_harness.py
 - reason: Fake-engine test double MultiEngine.reset uses an intentional empty body; not production code.
 - owner: m0vs7n3

@@ -3,6 +3,7 @@
 # its SHA-256. The weights are NOT covered by this repo's MIT license; by
 # downloading you agree to the model license (Fermion Community License 1.1).
 set -eu
+umask 077
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 DEST="${1:-$ROOT/models/neutrino-2-mac.weights}"
 URL="${NEUTRINO_WEIGHTS_URL:-https://huggingface.co/FermionResearch/Neutrino-2/resolve/main/neutrino-2-mac.weights}"
@@ -22,18 +23,33 @@ check() {
   return 1
 }
 
-if [ -f "$DEST" ]; then
+if [ -e "$DEST" ] || [ -L "$DEST" ]; then
+  if [ -L "$DEST" ] || [ ! -f "$DEST" ]; then
+    echo "ERROR: refusing non-regular or symlink destination: $DEST" >&2
+    exit 1
+  fi
   echo "weights already exist: $DEST"
   check "$DEST" || { echo "Remove that file and run this script again." >&2; exit 1; }
 else
-  mkdir -p "$(dirname -- "$DEST")"
-  tmp="${DEST}.part"
+  dest_dir="$(dirname -- "$DEST")"
+  dest_base="${DEST##*/}"
+  mkdir -p "$dest_dir"
+  tmp="$(mktemp "$dest_dir/.${dest_base}.tmp.XXXXXX")"
+  cleanup() { if [ -n "${tmp:-}" ]; then rm -f -- "$tmp"; fi; return 0; }
+  trap cleanup 0
+  trap 'exit 1' HUP INT TERM
   echo "downloading $URL"
-  echo "  -> $DEST (~4.84 GB, resumable with -C - if interrupted)"
+  echo "  -> $DEST (~4.84 GB; temporary file is private and removed on failure)"
+  # The temporary name is unpredictable, mode 0600 (umask 077), in the same
+  # directory, and the destination appears only after the checksum matches.
   curl -fL --retry 3 -C - -o "$tmp" "$URL"
-  # The final name appears only after the checksum is right.
-  check "$tmp" || { rm -f "$tmp"; exit 1; }
-  mv "$tmp" "$DEST"
+  check "$tmp" || { echo "Downloaded file failed verification; temporary file removed." >&2; exit 1; }
+  if [ -e "$DEST" ] || [ -L "$DEST" ]; then
+    echo "ERROR: destination appeared during download: $DEST" >&2
+    exit 1
+  fi
+  mv -f -- "$tmp" "$DEST"
+  tmp=""
 fi
 echo "OK: $DEST"
 echo "Next: ./scripts/install_local.sh && ~/.local/bin/neutrino bench --backend vulkan 'What is 2+2?'"
