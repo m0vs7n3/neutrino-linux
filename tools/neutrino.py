@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import ctypes
+import errno
 import hmac
 import ipaddress
 import json
@@ -46,6 +47,7 @@ DEFAULT_LIB = Path(os.environ.get("NEUTRINO_LIB", ROOT / "build" / "libneutrino_
 DEFAULT_CONFIG_PATH = Path.home() / ".config" / "neutrino" / "config.toml"
 DEFAULT_MAX_BODY_BYTES = 32 * 1024 * 1024
 DEFAULT_QUEUE_TIMEOUT = 120.0
+MAX_VALIDATION_THREADS = 4
 MAX_MESSAGES = 256
 MAX_STOPS = 16
 MAX_STOP_CHARS = 256
@@ -163,6 +165,7 @@ class NativeEngine:
 class NeutrinoTokenizer:
     def __init__(self, tok_dir: Path = ASSETS):
         self.tok = Tokenizer.from_file(str(Path(tok_dir) / "tokenizer.json"))
+        self.max_token_bytes = max((len(tok.encode("utf-8")) for tok in self.tok.get_vocab()), default=1)
         self.eos_ids = set(EOS_IDS)
         tmpl_src = (Path(tok_dir) / "chat_template.jinja").read_text(encoding="utf-8")
         tmpl_src = re.sub(r"\{%-?\s*(?:end)?generation\s*-?%\}", "", tmpl_src)
@@ -388,6 +391,59 @@ class APIError(Exception):
         self.param = param
         self.code = code
         self.headers = headers or {}
+
+
+class ClientDisconnected(Exception):
+    """Raised when a queued client socket is closed before generation starts."""
+
+
+def _prompt_text_chars(messages: list[dict], tools: Any = None) -> int:
+    """Lower-bound character count of text that enters the prompt template."""
+    total = 0
+
+    def add(v: Any) -> None:
+        nonlocal total
+        if isinstance(v, str):
+            total += len(v)
+        elif isinstance(v, dict):
+            for k, val in v.items():
+                add(k)
+                add(val)
+        elif isinstance(v, (list, tuple)):
+            for x in v:
+                add(x)
+        elif isinstance(v, (int, float)) and not isinstance(v, bool):
+            total += 1
+
+    for m in messages:
+        if not isinstance(m, dict):
+            continue
+        role = m.get("role")
+        content = m.get("content")
+        if not (role in ("system", "developer") and isinstance(content, str)
+                and not content.strip()):
+            add(content)
+        if role == "assistant" and isinstance(m.get("reasoning_content"), str):
+            add(m["reasoning_content"])
+        if isinstance(m.get("name"), str):
+            add(m["name"])
+        tcs = m.get("tool_calls")
+        if isinstance(tcs, list):
+            for tc in tcs:
+                fn = tc.get("function") if isinstance(tc, dict) else None
+                if not isinstance(fn, dict):
+                    continue
+                add(fn.get("name"))
+                args = fn.get("arguments")
+                if isinstance(args, str):
+                    try:
+                        add(json.loads(args))
+                    except Exception:
+                        add(args)
+                else:
+                    add(args)
+    add(tools)
+    return total
 
 
 def _is_cancelled(cancel: Any) -> bool:
@@ -1658,6 +1714,8 @@ class NeutrinoHTTPServer(ThreadingHTTPServer):
         self.client_timeout = float(client_timeout)
         self.max_request_threads = max(1, int(max_request_threads))
         self.request_slots = threading.BoundedSemaphore(self.max_request_threads)
+        self.validation_slots = threading.BoundedSemaphore(
+            min(self.max_request_threads, MAX_VALIDATION_THREADS))
         self.gate = threading.Semaphore(1)
         self.shutdown_event = threading.Event()
         self.active_cancels: set[threading.Event] = set()
@@ -1696,6 +1754,11 @@ class NeutrinoHTTPServer(ThreadingHTTPServer):
             except OSError:
                 pass
         return bool(chosen)
+
+    def max_prompt_chars(self) -> int:
+        max_seq = int(getattr(self.gen.engine, "max_seq", 1))
+        per_tok = max(1, int(getattr(self.gen.tok, "max_token_bytes", 64)))
+        return max(0, max_seq - 1) * per_tok
 
     def process_request(self, request, client_address):
         # When every slot is taken, the connection that has been silent longest makes room.
@@ -1930,6 +1993,12 @@ class NeutrinoHandler(BaseHTTPRequestHandler):
         return self._sse_write(b"event: " + event_type.encode("ascii") + b"\ndata: "
                                + self._json_bytes(obj) + b"\n\n")
 
+    def _mark_cancelled(self) -> None:
+        self._extra["cancelled"] = True
+        if not getattr(self, "_cancel_recorded", False):
+            self._cancel_recorded = True
+            self.server.metrics.record_cancel()
+
     def _sse_write(self, data: bytes) -> bool:
         try:
             self.wfile.write(data)
@@ -1938,6 +2007,7 @@ class NeutrinoHandler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError, TimeoutError, OSError):
             self._client_gone = True
             self._extra["client_disconnected"] = True
+            self._mark_cancelled()
             self._cancel_event.set()
             self.close_connection = True
             return False
@@ -1976,16 +2046,20 @@ class NeutrinoHandler(BaseHTTPRequestHandler):
         self._path = self.path
         self._cancel_event = threading.Event()
         self._client_gone = False
+        self._eof_probe_done = False
         self._body_read = False
         with self.server.idle_lock:
             self.server.idle.pop(self.connection, None)
         try:
             self._route(method)
+        except ClientDisconnected:
+            self._client_gone = True
+            self._extra["client_disconnected"] = True
+            self.close_connection = True
         except APIError as e:
             self._respond_or_close(e)
         except GenerationCancelled:
-            self._extra["cancelled"] = True
-            self.server.metrics.record_cancel()
+            self._mark_cancelled()
             self._respond_or_close(APIError(
                 503, "generation cancelled", "server_error", code="cancelled"))
         except (BrokenPipeError, ConnectionResetError, TimeoutError):
@@ -2296,7 +2370,12 @@ class NeutrinoHandler(BaseHTTPRequestHandler):
         if not raw.strip():
             raise APIError(400, "invalid JSON body: empty body", code="invalid_json")
         try:
-            obj = json.loads(raw.decode("utf-8"), parse_constant=_reject_json_constant)
+            text = raw.decode("utf-8")
+            del raw
+            try:
+                obj = json.loads(text, parse_constant=_reject_json_constant)
+            finally:
+                del text
             validate_json_value(obj)
         except Exception as e:
             raise APIError(400, f"invalid JSON body: {e}", code="invalid_json")
@@ -2312,28 +2391,91 @@ class NeutrinoHandler(BaseHTTPRequestHandler):
                            code="unsupported_parameter")
         return obj
 
+    @contextlib.contextmanager
+    def _validation_slot(self):
+        srv = self.server
+        while not srv.validation_slots.acquire(timeout=0.25):
+            if srv.shutdown_event.is_set():
+                raise APIError(503, "server is shutting down", "server_error",
+                               code="shutting_down")
+        try:
+            yield
+        finally:
+            srv.validation_slots.release()
+
+    def _peek_socket_state(self) -> str:
+        try:
+            readable, _, _ = select.select([self.connection], [], [], 0)
+            if not readable:
+                return "open"
+            if self.connection.recv(1, socket.MSG_PEEK) == b"":
+                return "eof"
+            return "data"
+        except (ConnectionResetError, BrokenPipeError):
+            return "reset"
+        except OSError as e:
+            if e.errno in (errno.EAGAIN, errno.EWOULDBLOCK, errno.EINTR):
+                return "open"
+            return "reset"
+        except (ValueError, TypeError):
+            return "reset"
+
+    def _client_gone_while_queued(self) -> bool:
+        """Detect a closed client while waiting for the generation gate.
+
+        EOF alone can be a valid TCP half-close (shutdown(SHUT_WR)), so probe
+        with one legal 1xx interim response and distinguish RST/EPIPE from a
+        still-open reader. The socket error is checked without consuming any
+        response data for a live half-closed client.
+        """
+        state = self._peek_socket_state()
+        if state in ("reset", "open", "data"):
+            return state == "reset"
+        if self._eof_probe_done:
+            try:
+                return self.connection.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR) != 0
+            except OSError:
+                return True
+        self._eof_probe_done = True
+        try:
+            self.connection.sendall(b"HTTP/1.1 100 Continue\r\n\r\n")
+        except OSError:
+            return True
+        time.sleep(0.05)
+        try:
+            return self.connection.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR) != 0
+        except OSError:
+            return True
+
     def _acquire_generation(self):
         srv = self.server
         if srv.shutdown_event.is_set():
             raise APIError(503, "server is shutting down", "server_error", code="shutting_down")
         t0 = time.monotonic()
-        if srv.queue_timeout <= 0:
-            ok = srv.gate.acquire(blocking=False)
-        else:
+        ok = srv.gate.acquire(blocking=False)
+        waited = False
+        if not ok and srv.queue_timeout > 0:
             deadline = t0 + srv.queue_timeout
-            ok = False
             while not ok:
+                waited = True
                 if srv.shutdown_event.is_set():
                     raise APIError(503, "server is shutting down", "server_error",
                                    code="shutting_down")
+                if self._client_gone_while_queued():
+                    self._client_gone = True
+                    raise ClientDisconnected()
                 rem = deadline - time.monotonic()
                 if rem <= 0:
                     break
-                ok = srv.gate.acquire(timeout=min(rem, 0.25))
+                ok = srv.gate.acquire(timeout=min(rem, 0.2))
         if not ok:
             raise APIError(
                 429, "server busy: timed out waiting for the generation queue",
                 "rate_limit_error", code="queue_timeout", headers={"Retry-After": "1"})
+        if waited and self._client_gone_while_queued():
+            srv.gate.release()
+            self._client_gone = True
+            raise ClientDisconnected()
         with srv.active_lock:
             srv.active_generations += 1
         self._extra["queue_wait_ms"] = round((time.monotonic() - t0) * 1000.0, 1)
@@ -2346,6 +2488,11 @@ class NeutrinoHandler(BaseHTTPRequestHandler):
 
     def _encode_chat_prompt(self, parsed: dict) -> tuple[list[int], str]:
         gen = self.server.gen
+        max_seq = int(gen.engine.max_seq)
+        if _prompt_text_chars(parsed["messages"], parsed["tools"]) > self.server.max_prompt_chars():
+            raise APIError(
+                400, f"context_length_exceeded: prompt input exceeds context window ({max_seq} tokens)",
+                code="context_length_exceeded")
         try:
             ids, text = gen.tok.encode_messages(
                 parsed["messages"], parsed["effort"], parsed["tools"],
@@ -2369,12 +2516,13 @@ class NeutrinoHandler(BaseHTTPRequestHandler):
 
     def _parse_chat_body(self, validator):
         srv = self.server
-        req = self._read_json()
-        parsed = validator(
-            req, default_effort=srv.default_effort,
-            default_max_tokens=srv.default_max_tokens,
-            max_tokens_ceiling=srv.max_new_ceiling)
-        return srv, req, parsed, self._encode_chat_prompt(parsed)
+        with self._validation_slot():
+            req = self._read_json()
+            parsed = validator(
+                req, default_effort=srv.default_effort,
+                default_max_tokens=srv.default_max_tokens,
+                max_tokens_ceiling=srv.max_new_ceiling)
+            return srv, req, parsed, self._encode_chat_prompt(parsed)
 
     def _generate_chat_stream(self, srv, parsed: dict, prompt_override):
         return srv.gen.generate_stream(
@@ -2404,13 +2552,25 @@ class NeutrinoHandler(BaseHTTPRequestHandler):
                         continue
                     data = sock.recv(1, socket.MSG_PEEK)
                     if data == b"":
-                        self._extra["client_disconnected"] = True
-                        cancel.set()
+                        # FIN can be a valid TCP half-close from a reader that
+                        # still expects the response; do not cancel. Genuine
+                        # resets/write failures are detected by SSE writes or
+                        # as ConnectionResetError below.
                         return
                     # Unexpected extra bytes (e.g. pipelined request): leave them
                     # unread and poll again later.
                     stop.wait(0.1)
-                except (OSError, ValueError, TypeError):
+                except (ConnectionResetError, BrokenPipeError):
+                    self._extra["client_disconnected"] = True
+                    cancel.set()
+                    return
+                except OSError as e:
+                    if e.errno in (errno.EAGAIN, errno.EWOULDBLOCK, errno.EINTR):
+                        continue
+                    self._extra["client_disconnected"] = True
+                    cancel.set()
+                    return
+                except (ValueError, TypeError):
                     self._extra["client_disconnected"] = True
                     cancel.set()
                     return
@@ -2437,13 +2597,21 @@ class NeutrinoHandler(BaseHTTPRequestHandler):
             srv.unregister_cancel(self._cancel_event)
             self._release_generation()
 
-    def _stream_guard(self, run, error_sender=None) -> None:
+    def _stream_guard(self, run, error_sender=None, cancel_sender=None) -> None:
         try:
             run()
         except GenerationCancelled:
-            self._extra["cancelled"] = True
-            self.server.metrics.record_cancel()
+            self._mark_cancelled()
             self._cancel_event.set()
+            if not self._client_gone:
+                if cancel_sender is not None:
+                    cancel_sender()
+                else:
+                    self._sse_send({"error": {
+                        "message": "generation cancelled", "type": "server_error",
+                        "param": None, "code": "cancelled",
+                    }})
+                    self._sse_done()
         except Exception:
             traceback.print_exc(file=sys.stderr)
             self._shutdown_if_failed()
@@ -2605,20 +2773,26 @@ class NeutrinoHandler(BaseHTTPRequestHandler):
         return text
 
     def _completions(self):
-        req = self._read_json()
         srv = self.server
-        parsed = validate_completions_request(
-            req, default_max_tokens=16, max_tokens_ceiling=srv.max_new_ceiling)
-        try:
-            ids = srv.gen.tok.tok.encode(parsed["prompt"], add_special_tokens=False).ids
-        except Exception as e:
-            raise APIError(400, f"failed to tokenize prompt: {e}", param="prompt")
-        if not ids:
-            raise APIError(400, "prompt is empty", param="prompt", code="empty_prompt")
-        if len(ids) >= srv.gen.engine.max_seq:
-            raise APIError(
-                400, f"context_length_exceeded: prompt {len(ids)} >= ctx {srv.gen.engine.max_seq}",
-                code="context_length_exceeded")
+        with self._validation_slot():
+            req = self._read_json()
+            parsed = validate_completions_request(
+                req, default_max_tokens=16, max_tokens_ceiling=srv.max_new_ceiling)
+            if len(parsed["prompt"]) > srv.max_prompt_chars():
+                raise APIError(
+                    400, f"context_length_exceeded: prompt input exceeds context window "
+                         f"({srv.gen.engine.max_seq} tokens)",
+                    param="prompt", code="context_length_exceeded")
+            try:
+                ids = srv.gen.tok.tok.encode(parsed["prompt"], add_special_tokens=False).ids
+            except Exception as e:
+                raise APIError(400, f"failed to tokenize prompt: {e}", param="prompt")
+            if not ids:
+                raise APIError(400, "prompt is empty", param="prompt", code="empty_prompt")
+            if len(ids) >= srv.gen.engine.max_seq:
+                raise APIError(
+                    400, f"context_length_exceeded: prompt {len(ids)} >= ctx {srv.gen.engine.max_seq}",
+                    code="context_length_exceeded")
         self._extra["stream"] = parsed["stream"]
         cid = "cmpl-" + uuid.uuid4().hex[:24]
         created = int(time.time())
@@ -2987,7 +3161,14 @@ class NeutrinoHandler(BaseHTTPRequestHandler):
                           "param": None, "code": "generation_failed"},
             })
 
-        self._stream_guard(run, error_sender=error_sender)
+        def cancel_sender():
+            emit("error", {
+                "code": "cancelled", "message": "generation cancelled", "param": None,
+                "error": {"message": "generation cancelled", "type": "server_error",
+                          "param": None, "code": "cancelled"},
+            })
+
+        self._stream_guard(run, error_sender=error_sender, cancel_sender=cancel_sender)
 
 
 def make_server(gen: Generator, host: str, port: int, default_effort: Any = "medium",

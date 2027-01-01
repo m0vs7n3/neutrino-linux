@@ -10,6 +10,13 @@ namespace n2 {
 
 using fp16_t = _Float16;
 
+// Embedding table sizes derived from the validated tensor shapes.
+inline constexpr uint32_t kEmbedVocabSize = 200058;
+inline constexpr uint32_t kEmbedTierRows[4] = {16384, 32768, 150848, 58};
+inline uint32_t embed_row_limit(uint32_t tier) {
+  return tier < 4 ? kEmbedTierRows[tier] : 0;
+}
+
 struct TensorView {
   const uint8_t* ptr = nullptr;
   uint64_t offset = 0;

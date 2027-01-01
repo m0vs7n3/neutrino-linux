@@ -757,11 +757,28 @@ void eora_a_accum(const fp16_t* A, const float* u, uint32_t out_dim,
 void decode_embed_and_norm(const FV51Weights& w, uint32_t tok, float* out) {
   const ModelConfig& cfg = w.cfg();
   const EmbedWeights& ew = w.embed();
-  if (tok >= cfg.unpadded_vocab_size) tok = 0;
-  const uint32_t tier = ew.tier_of_tok[tok];
-  const uint32_t row = ew.row_of_tok[tok];
   constexpr uint32_t D = 2304;
   float dec[2304];
+  auto lookup = [&](uint32_t t, uint32_t& tier, uint32_t& row) -> bool {
+    if (t >= cfg.unpadded_vocab_size || t >= kEmbedVocabSize ||
+        !ew.tier_of_tok || !ew.row_of_tok)
+      return false;
+    tier = ew.tier_of_tok[t];
+    row = ew.row_of_tok[t];
+    return tier < 4 && row < embed_row_limit(tier);
+  };
+  if (tok >= cfg.unpadded_vocab_size) tok = 0;
+  uint32_t tier = 0, row = 0;
+  if (!lookup(tok, tier, row) && !lookup(0, tier, row)) {
+    // Defensive fallback; the loader rejects malformed tables before this runs.
+    if (!ew.t0_w || !ew.embed_norm) {
+      std::memset(out, 0, D * sizeof(float));
+      return;
+    }
+    std::memset(dec, 0, sizeof(dec));
+    rmsnorm(dec, ew.embed_norm, D, cfg.rms_norm_eps, out);
+    return;
+  }
 
   if (tier == 3) {
     std::memcpy(dec, ew.t0_w + static_cast<size_t>(row) * D, D * sizeof(float));

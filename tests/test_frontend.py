@@ -169,6 +169,7 @@ for _started in (False, True):
 # ---------------------------------------------------------------------------
 # /v1/responses streaming (fake engine, offline)
 # ---------------------------------------------------------------------------
+import http.client as _http  # noqa: E402
 import json as _json  # noqa: E402
 import socket as _socket  # noqa: E402
 import threading as _threading  # noqa: E402
@@ -177,8 +178,8 @@ import time as _time  # noqa: E402
 sys.path.insert(0, str(ROOT / "tests"))
 import neutrino as _nv  # noqa: E402
 from test_support import (  # noqa: E402
-    CONTENT_TEXT, END_MESSAGE, EOS, THINKING, TOOL_JSON, FakeEngine, fake_server,
-    http_request, json_request, responses_sse_events, text_seq, tok_ids,
+    CONTENT_TEXT, END_MESSAGE, EOS, THINKING, TOOL_JSON, Conn, FakeEngine, build_request,
+    fake_server, http_request, json_request, responses_sse_events, text_seq, tok_ids,
 )
 
 
@@ -519,5 +520,361 @@ with fake_server(max_seq=512, default_effort="none", default_max_tokens=32) as (
     assert err["param"] is None and err["error"]["type"] == "server_error"
     assert err["error"]["code"] == "generation_failed"
     assert srv.gen.failed and srv.shutdown_event.is_set()
+
+# ---------------------------------------------------------------------------
+# Security hardening: prompt budget, validation concurrency, queued disconnect,
+# half-close readers, and terminal cancellation events (fake engine, offline)
+# ---------------------------------------------------------------------------
+def _rss_kib():
+    try:
+        with open("/proc/self/status", encoding="utf-8") as f:
+            for line in f:
+                if line.startswith("VmRSS:"):
+                    return int(line.split()[1])
+    except OSError:
+        return 0
+    return 0
+
+
+def _start_held_chat(port, content):
+    holder = {}
+
+    def run():
+        try:
+            holder["res"] = json_request(port, "POST", "/v1/chat/completions", obj={
+                "messages": [{"role": "user", "content": content}],
+                "max_tokens": 4, "temperature": 0,
+            }, timeout=10)
+        except Exception as e:  # noqa: BLE001
+            holder["err"] = f"{type(e).__name__}: {e}"
+
+    t = _threading.Thread(target=run)
+    t.start()
+    return t, holder
+
+
+# prompt-size budget rejects oversized input before Jinja/tokenization and no gate touch
+with fake_server(tok=tok, max_seq=256, default_effort="none", default_max_tokens=8,
+                 queue_timeout=5.0, client_timeout=5.0) as (srv, fake):
+    port = srv.server_address[1]
+    _orig_encode = tok.encode_messages
+    _enc_calls = {"n": 0}
+
+    def _counted_encode(*a, **kw):
+        _enc_calls["n"] += 1
+        return _orig_encode(*a, **kw)
+
+    tok.encode_messages = _counted_encode
+    try:
+        big = "A" * (srv.max_prompt_chars() + 100)
+        st, _, body, raw = json_request(port, "POST", "/v1/chat/completions", obj={
+            "messages": [{"role": "user", "content": big}], "max_tokens": 4, "temperature": 0,
+        })
+        assert st == 400 and body["error"]["code"] == "context_length_exceeded", (st, raw[:300])
+        st, _, body, raw = json_request(port, "POST", "/v1/completions", obj={
+            "prompt": big, "max_tokens": 4, "temperature": 0,
+        })
+        assert st == 400 and body["error"]["code"] == "context_length_exceeded", (st, raw[:300])
+        assert _enc_calls["n"] == 0 and fake.step_count == 0, (_enc_calls, fake.step_count)
+        with srv.active_lock:
+            assert srv.active_generations == 0
+        fake.set_seq(text_seq(tok, "ok"))
+        st, _, body, raw = json_request(port, "POST", "/v1/chat/completions", obj={
+            "messages": [{"role": "user", "content": "hi"}], "max_tokens": 4, "temperature": 0,
+        })
+        assert st == 200 and body["choices"][0]["message"]["content"] == "ok", (st, raw[:300])
+        assert _enc_calls["n"] == 1
+    finally:
+        del tok.encode_messages
+
+# concurrent validation is capped by MAX_VALIDATION_THREADS; no gate bypass
+with fake_server(tok=tok, max_seq=2048, default_effort="none", default_max_tokens=4,
+                 queue_timeout=10.0, client_timeout=5.0, max_request_threads=8) as (srv, fake):
+    port = srv.server_address[1]
+    _orig_encode = tok.encode_messages
+    _lock = _threading.Lock()
+    _state = {"active": 0, "max": 0, "calls": 0}
+
+    def _slow_encode(*a, **kw):
+        with _lock:
+            _state["active"] += 1
+            _state["calls"] += 1
+            _state["max"] = max(_state["max"], _state["active"])
+        _time.sleep(0.12)
+        try:
+            return _orig_encode(*a, **kw)
+        finally:
+            with _lock:
+                _state["active"] -= 1
+
+    tok.encode_messages = _slow_encode
+    try:
+        fake.set_seq(text_seq(tok, "ok"))
+        _results = []
+        _errors = []
+        _bar = _threading.Barrier(8)
+
+        def _worker(i):
+            try:
+                _bar.wait(timeout=5)
+                st, _, body, _ = json_request(port, "POST", "/v1/chat/completions", obj={
+                    "messages": [{"role": "user", "content": f"request {i}"}],
+                    "max_tokens": 4, "temperature": 0,
+                }, timeout=10)
+                _results.append(st)
+            except Exception as e:  # noqa: BLE001
+                _errors.append(f"{type(e).__name__}: {e}")
+
+        _threads = [_threading.Thread(target=_worker, args=(i,)) for i in range(8)]
+        for _t in _threads:
+            _t.start()
+        for _t in _threads:
+            _t.join(timeout=15)
+        assert not _errors and _results == [200] * 8, (_errors, _results)
+        assert _state["calls"] == 8 and 1 <= _state["max"] <= _nv.MAX_VALIDATION_THREADS, _state
+        with srv.active_lock:
+            assert srv.active_generations == 0
+    finally:
+        del tok.encode_messages
+
+# oversized bodies rejected without queueing/tokenizing; RSS stays bounded under concurrency
+with fake_server(tok=tok, max_seq=512, default_effort="none", default_max_tokens=8,
+                 queue_timeout=10.0, client_timeout=5.0, max_request_threads=8) as (srv, fake):
+    port = srv.server_address[1]
+    _orig_encode = tok.encode_messages
+    _enc_calls = {"n": 0}
+
+    def _counted_encode2(*a, **kw):
+        _enc_calls["n"] += 1
+        return _orig_encode(*a, **kw)
+
+    tok.encode_messages = _counted_encode2
+    try:
+        fake.set_seq(text_seq(tok, "ok"))
+        _entered = _threading.Event()
+        _release = _threading.Event()
+        def _block(eng, token):
+            if not _entered.is_set():
+                _entered.set()
+                _release.wait(10.0)
+
+        fake.hook = _block
+        _t, _first = _start_held_chat(port, "hold")
+        try:
+            assert _entered.wait(timeout=3.0)
+            _big = _json.dumps({
+                "messages": [{"role": "user", "content": "x" * (4 * 1024 * 1024)}],
+                "max_tokens": 4, "temperature": 0,
+            }).encode()
+            _base_rss = _rss_kib()
+            _peak = [_base_rss]
+            _stop = _threading.Event()
+
+            def _sample():
+                while not _stop.is_set():
+                    r = _rss_kib()
+                    if r > _peak[0]:
+                        _peak[0] = r
+                    _time.sleep(0.01)
+
+            _sampler = _threading.Thread(target=_sample, daemon=True)
+            _sampler.start()
+            _bar2 = _threading.Barrier(6)
+            _big_res = []
+
+            def _huge_worker():
+                _bar2.wait(timeout=5)
+                st, _, data = http_request(port, "POST", "/v1/chat/completions", raw=_big,
+                                           headers={"Content-Type": "application/json"}, timeout=15)
+                try:
+                    code = _json.loads(data.decode())["error"]["code"]
+                except Exception:
+                    code = None
+                _big_res.append((st, code))
+
+            _threads = [_threading.Thread(target=_huge_worker) for _ in range(6)]
+            for _t2 in _threads:
+                _t2.start()
+            for _t2 in _threads:
+                _t2.join(timeout=20)
+            _stop.set()
+            _sampler.join(timeout=2)
+            assert _big_res == [(400, "context_length_exceeded")] * 6, _big_res
+            assert _enc_calls["n"] == 1, _enc_calls
+            with srv.active_lock:
+                assert srv.active_generations == 1
+            if _base_rss and _peak[0]:
+                assert _peak[0] - _base_rss < 256 * 1024, (_base_rss, _peak[0])
+        finally:
+            _release.set()
+            _t.join(timeout=10)
+        assert _first.get("res", (None,))[0] == 200, _first
+    finally:
+        del tok.encode_messages
+
+# queued disconnect frees its handler slot promptly and never acquires generation gate
+with fake_server(tok=tok, max_seq=512, default_effort="none", default_max_tokens=16,
+                 queue_timeout=30.0, client_timeout=5.0, max_request_threads=2) as (srv, fake):
+    port = srv.server_address[1]
+    fake.set_seq(text_seq(tok, "first"))
+    _entered = _threading.Event()
+    _release = _threading.Event()
+    def _block(eng, token):
+        if not _entered.is_set():
+            _entered.set()
+            _release.wait(10.0)
+
+    fake.hook = _block
+    _t, _first = _start_held_chat(port, "first")
+    try:
+        assert _entered.wait(timeout=3.0)
+        _body = _json.dumps({
+            "messages": [{"role": "user", "content": "queued"}],
+            "max_tokens": 4, "temperature": 0,
+        }).encode()
+        _c = Conn(port, 5)
+        _c.send(build_request("POST", "/v1/chat/completions", _body,
+                              headers=[("Content-Type", "application/json")]))
+        _saw503 = False
+        _deadline = _time.monotonic() + 3.0
+        while _time.monotonic() < _deadline:
+            _st, _, _, _ = json_request(port, "GET", "/health", timeout=2)
+            if _st == 503:
+                _saw503 = True
+                break
+            _time.sleep(0.02)
+        assert _saw503, "queued request did not occupy the second handler slot"
+        _t0 = _time.monotonic()
+        _c.close()
+        _freed = False
+        _deadline = _time.monotonic() + 3.0
+        while _time.monotonic() < _deadline:
+            _st, _, _, _ = json_request(port, "GET", "/health", timeout=2)
+            if _st == 200:
+                _freed = True
+                break
+            _time.sleep(0.05)
+        assert _freed and _time.monotonic() - _t0 < 3.0, "queued disconnect did not free slot promptly"
+        with srv.active_lock:
+            assert srv.active_generations == 1
+    finally:
+        _release.set()
+        _t.join(timeout=10)
+    assert _first.get("res", (None,))[0] == 200, _first
+
+# active streaming half-close reader still receives the full response and is not cancelled
+with fake_server(tok=tok, max_seq=512, default_effort="none", default_max_tokens=32,
+                 queue_timeout=5.0, client_timeout=5.0) as (srv, fake):
+    port = srv.server_address[1]
+    fake.set_seq(text_seq(tok, "Hello"))
+    _body = _json.dumps({
+        "input": "hi", "stream": True, "max_output_tokens": 8, "temperature": 0,
+    }).encode()
+    _s = _socket.create_connection(("127.0.0.1", port), timeout=5)
+    _s.settimeout(5)
+    _s.sendall(b"POST /v1/responses HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+               b"Content-Type: application/json\r\nContent-Length: "
+               + str(len(_body)).encode() + b"\r\nConnection: close\r\n\r\n" + _body)
+    _s.shutdown(_socket.SHUT_WR)
+    _data = b""
+    while True:
+        try:
+            _chunk = _s.recv(65536)
+        except _socket.timeout:
+            break
+        if not _chunk:
+            break
+        _data += _chunk
+    _s.close()
+    assert _data.startswith(b"HTTP/1.1 200"), _data[:200]
+    _head, _, _payload = _data.partition(b"\r\n\r\n")
+    _events = responses_sse_events(_payload)
+    assert _events[-1]["type"] == "response.completed", _events[-1]
+    assert _events[-1]["response"]["output_text"] == "Hello", _events[-1]
+    assert srv.metrics.cancelled == 0, srv.metrics.cancelled
+
+# queued half-close reader is not misclassified as disconnected
+with fake_server(tok=tok, max_seq=512, default_effort="none", default_max_tokens=4,
+                 queue_timeout=10.0, client_timeout=5.0, max_request_threads=2) as (srv, fake):
+    port = srv.server_address[1]
+    fake.set_seq(text_seq(tok, "first"))
+    _entered = _threading.Event()
+    _release = _threading.Event()
+
+    def _block(eng, token):
+        if not _entered.is_set():
+            _entered.set()
+            _release.wait(10.0)
+
+    fake.hook = _block
+    _t, _first = _start_held_chat(port, "first")
+    _conn = None
+    try:
+        assert _entered.wait(timeout=3.0)
+        _body = _json.dumps({
+            "messages": [{"role": "user", "content": "second"}],
+            "max_tokens": 4, "temperature": 0,
+        }).encode()
+        _conn = _http.HTTPConnection("127.0.0.1", port, timeout=10)
+        _conn.request("POST", "/v1/chat/completions", body=_body,
+                      headers={"Content-Type": "application/json"})
+        _conn.sock.shutdown(_socket.SHUT_WR)
+        _time.sleep(0.5)
+        _st, _, _, _ = json_request(port, "GET", "/health", timeout=2)
+        assert _st == 503, f"half-closed queued request was cancelled or not occupying slot ({_st})"
+    finally:
+        _release.set()
+        _t.join(timeout=10)
+    try:
+        _resp = _conn.getresponse()
+        _data = _resp.read()
+        assert _resp.status == 200, (_resp.status, _data[:300])
+        assert _json.loads(_data.decode())["choices"][0]["message"]["content"] == "first"
+    finally:
+        if _conn is not None:
+            _conn.close()
+    assert _first.get("res", (None,))[0] == 200, _first
+
+# genuine active cancellation (server shutdown) emits a terminal SSE error event
+for _ep, _obj, _is_resp in (
+    ("/v1/chat/completions",
+     {"messages": [{"role": "user", "content": "stream"}], "stream": True,
+      "max_tokens": 128, "temperature": 0}, False),
+    ("/v1/responses",
+     {"input": "stream", "stream": True, "max_output_tokens": 128, "temperature": 0}, True),
+):
+    with fake_server(tok=tok, max_seq=512, default_effort="none", default_max_tokens=128,
+                     queue_timeout=5.0, client_timeout=5.0) as (srv, fake):
+        port = srv.server_address[1]
+        fake.set_seq([tok_ids(tok, "a")[0]] * 200 + [EOS])
+        _entered = _threading.Event()
+
+        def _slow(eng, token):
+            _entered.set()
+            _time.sleep(0.02)
+
+        fake.hook = _slow
+        _holder = {}
+
+        def _do_req():
+            try:
+                _holder["res"] = http_request(port, "POST", _ep, obj=_obj, timeout=10)
+            except Exception as e:  # noqa: BLE001
+                _holder["err"] = f"{type(e).__name__}: {e}"
+
+        _t = _threading.Thread(target=_do_req)
+        _t.start()
+        assert _entered.wait(timeout=3.0)
+        srv.initiate_shutdown()
+        _t.join(timeout=10)
+        assert "res" in _holder, _holder
+        _st, _rh, _raw = _holder["res"]
+        assert _st == 200, (_st, _raw[:200])
+        if _is_resp:
+            _ev = responses_sse_events(_raw)
+            assert _ev[-1]["type"] == "error" and _ev[-1]["code"] == "cancelled", _ev[-1]
+        else:
+            assert b'"code":"cancelled"' in _raw and _raw.rstrip().endswith(b"data: [DONE]"), _raw[-300:]
+        assert srv.metrics.cancelled >= 1
 
 print("frontend tests passed")
