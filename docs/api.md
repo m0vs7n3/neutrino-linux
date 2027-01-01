@@ -140,7 +140,14 @@ non-finite logit from the engine marks the engine failed, flips `/health` to
 503, and causes `serve` to exit (systemd restarts it). Requests are fully
 validated and rendered/tokenized (including the context length check)
 **before** the generation queue is acquired, so malformed or over-long
-requests never trigger model work.
+requests never trigger model work. Before Jinja rendering/tokenization, the
+prompt input text is checked against a context-derived character budget
+(`(max_seq - 1) * max_token_bytes`, where `max_token_bytes` is an upper bound
+from the tokenizer vocabulary); oversized chat/completions/Responses inputs
+fail early with 400 `context_length_exceeded`. Concurrent validation (body
+read, JSON parse, validation, tokenization) is capped at
+`min(max_request_threads, 4)` slots, and raw body/text buffers are released
+after JSON decoding.
 
 ### `POST /v1/chat/completions`
 
@@ -241,6 +248,12 @@ engine decodes (not after completion). Each `data: {...}` chunk has
 
 If the client disconnects, the next SSE write fails, the server sets a cancel
 flag, closes the generator, and releases the engine/queue slot between tokens.
+A read-side FIN alone is treated as a possible valid TCP half-close and does
+not cancel; reset or write failure cancels. Server-initiated cancellation
+while the client is still connected (for example graceful shutdown) emits a
+sanitized terminal SSE `error` event with `code: "cancelled"` and then ends
+the stream (`data: [DONE]` for chat/completions, named `error` event for
+`/v1/responses`).
 
 ### `POST /v1/completions`
 
@@ -359,7 +372,12 @@ neutrino_uptime_seconds 12.3
 
 - A single generation slot (`Semaphore(1)`) protects the engine. Additional
   requests wait up to `--queue-timeout`; if the wait expires the server returns
-  429 `queue_timeout` with `Retry-After: 1`.
+  429 `queue_timeout` with `Retry-After: 1`. Queued waiters poll their socket
+  (about every 0.2 s); a closed client frees the handler slot promptly and logs
+  status 499 without acquiring the generation slot. When FIN is seen while
+  queued, the server writes one legal `HTTP/1.1 100 Continue` interim response
+  and checks `SO_ERROR`: RST/EPIPE means closed, while a valid half-closed
+  reader stays queued and receives the normal final response.
 - HTTP handler concurrency is capped by `--max-request-threads` (default 32,
   config `max_request_threads`). When all slots are in use, new connections
   receive an immediate 503 JSON error with `code: "too_many_requests"`; this
@@ -367,7 +385,10 @@ neutrino_uptime_seconds 12.3
 - Streaming writes are flushed per delta. A broken pipe/reset/timeout on write
   sets the request's cancel flag; the generator checks cancellation before each
   prefill/decode step and raises, `finally` closes the generator (releasing the
-  engine lock) and frees the queue slot.
+  engine lock) and frees the queue slot. A client FIN is not treated as a
+  cancel (half-close compatibility); full-close while a non-streaming request
+  is in a long silent prefill is only observed on the next write/response or
+  SSE progress keep-alive (TCP limitation).
 - `SIGINT`/`SIGTERM` trigger graceful shutdown: active generations are
   cancelled, the serving loop stops, the engine lock is drained, and the
   engine/weights are closed. The server never touches ports 8080/8090.

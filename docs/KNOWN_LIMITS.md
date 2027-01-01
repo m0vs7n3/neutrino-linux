@@ -12,14 +12,17 @@ results/models trees) is counted with the same method documented in
 [`docs/stats/ponytail_metrics.json`](stats/ponytail_metrics.json).
 
 - W0 baseline: `17,710 LOC` (commit `f43e41b`).
-- C2 final product-source (`f894db5`): `17,187 LOC` in `72` files; current
-  `improve/responses-stream` tree (`42e85a5`) adds the Responses streaming
-  feature and is `17,811 LOC` in `72` files (`624 LOC` added).
-- Current saved vs W0: `-101 LOC` (`-0.57%`, i.e. 101 LOC above baseline);
-  target is `15,054 LOC` (`-15%`), leaving a `2,757 LOC` gap (unchanged
+- C2 final product-source (`f894db5`): `17,187 LOC` in `72` files; the
+  `improve/responses-stream` tree (`42e85a5`) added Responses streaming and is
+  `17,811 LOC` in `72` files (`624 LOC` added). The current
+  `improve/security-hardening` tree (`7d452e4`, based on `694f6cd`) adds the
+  verified security hardening and regression tests and is `18,696 LOC` in
+  `72` files (`885 LOC` added over `42e85a5`).
+- Current saved vs W0: `-986 LOC` (`-5.57%`, i.e. 986 LOC above baseline);
+  target is `15,054 LOC` (`-15%`), leaving a `3,642 LOC` gap (unchanged
   target).
 - Including the mandated 593-LOC audit scanner (`tools/bullshit_scan.py`):
-  `18,404 LOC` in `73` files; `-694 LOC` (`-3.92%`) saved vs W0, `3,350 LOC`
+  `19,289 LOC` in `73` files; `-1,579 LOC` (`-8.92%`) saved vs W0, `4,235 LOC`
   above the target.
 - Target calculation reference: `15,054 LOC` is 85% of `17,710 LOC`.
 
@@ -68,6 +71,12 @@ no-behavior-change constraint.
 - **Single generation slot** behind a bounded queue; run only one model process
   at a time on the reference memory budget. See
   [`docs/troubleshooting.md`](troubleshooting.md).
+- **TCP half-close limitation:** a peer FIN cannot distinguish a valid
+  half-closed reader from a fully closed idle socket without writing data.
+  Active streams tolerate FIN (writes/progress keep-alives detect reset), and
+  queued waiters probe FIN with one legal `HTTP/1.1 100 Continue` interim
+  response to detect EPIPE/RST; a fully closed non-streaming request during a
+  long silent prefill is noticed only on the next write/response.
 - **Weights are not redistributed**; the checkpoint is governed by the Fermion
   Community License 1.1 ([`MODEL_LICENSE.md`](../MODEL_LICENSE.md),
   [`NOTICE`](../NOTICE)).

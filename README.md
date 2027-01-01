@@ -62,7 +62,7 @@ sha256sum models/neutrino-2-mac.weights
 ```
 
 The native engine loads and structurally validates the container (magic,
-manifest, tensor dtypes/shapes/bounds/duplicates), while the SHA-256 hash is
+manifest numbers, tensor dtypes/shapes/bounds/duplicates, embedding tables), while the SHA-256 hash is
 verified by `scripts/download_weights.sh`, `tools/inspect_weights.py --verify-sha256`,
 or the manual `sha256sum` above. Build outputs:
 `build/neutrino_cpu`, `build/libneutrino_ffi.so`, and
@@ -181,7 +181,7 @@ Guidelines and code map: [`CONTRIBUTING.md`](CONTRIBUTING.md).
 - **No exact Fermion `k4v2`/`k3v2` bitstream compatibility.** The runtime uses the simplified per-token K4/V2 format ([`docs/compressed_kv.md`](docs/compressed_kv.md)); `--kv-mode fp16` / `N2_KV_MODE=fp16` is for A/B comparison and does not fit 131K on 14 GiB.
 - **Long-context evidence is position-stepped kernel checks plus a real 8K needle run**; full 16K–131K prefills were not run end-to-end, and prefill is sequential (no batched/GEMM frame).
 - **Tool calls are parsed, not forced** with constrained decoding; repetition stopping is heuristic. `/v1/responses` supports both non-streaming JSON and SSE streaming ([`docs/api.md`](docs/api.md)).
-- **Single generation slot** behind a bounded queue; **one model process at a time** on 14 GiB; peak RSS is ~7.6–9.4 GiB across 16K–131K contexts.
+- **Single generation slot** behind a bounded queue; **one model process at a time** on 14 GiB; peak RSS is ~7.6–9.4 GiB across 16K–131K contexts. TCP half-close readers are tolerated (see `docs/KNOWN_LIMITS.md`).
 - **Aurora firmware incident:** an earlier build crashed GPU firmware on a long prefill; the final suite ran cleanly after reboot ([`docs/troubleshooting.md`](docs/troubleshooting.md)).
 
 ## Documentation map

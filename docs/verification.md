@@ -155,3 +155,56 @@ Current product-source LOC at source commit `42e85a5`: 17,811 LOC in 72 files (C
 17,710 W0 baseline (-0.57% saved) and 2,757 LOC above the 15,054 target. Including the
 593-LOC audit scanner the tree is 18,404 LOC in 73 files (-694 LOC, -3.92% saved vs W0;
 3,350 LOC above target). Metrics are recorded in `docs/stats/ponytail_metrics.json`.
+
+## Security hardening follow-up (2027-01-01)
+
+Branch `improve/security-hardening` based on `694f6cd` (Responses-stream tip);
+implementation and regression tests in commit `7d452e4`, docs/metrics in the
+following commit. Changes: load-time validation of `embed.tier_of_tok` /
+`embed.row_of_tok` against tier row limits plus defensive decode bounds;
+strict finite/integral/range-checked manifest numeric parsing; context-derived
+prompt-size budget before Jinja/tokenization, capped concurrent validation
+(`min(max_request_threads, 4)`), and prompt raw-body release; queued client
+disconnect detection (safe `100 Continue` FIN probe) and half-close-tolerant
+active monitor with terminal SSE cancellation event; and hardened
+`scripts/download_weights.sh` (`umask 077`, same-directory `mktemp`, cleanup
+trap, symlink/non-regular refusal, checksum before atomic rename). No model
+math, weights or parity behavior changed.
+
+Offline verification on this environment (Linux/aarch64, external Release
+build with local Vulkan headers include path; built `libneutrino_ffi.so` copied
+to gitignored `build/`; no GPU or slow real-generation tests run):
+
+- `scripts/validate_shaders.sh`: PASS.
+- `build/test_kernels`: PASS (all synthetic kernels).
+- `tests/test_frontend.py`: PASS, including new fake-engine checks for
+  early prompt-budget rejection before tokenization, validation concurrency
+  bound, bounded RSS under concurrent oversized requests, queued-disconnect
+  slot release, active/queued half-close handling, and terminal cancellation
+  SSE events on chat/completions and `/v1/responses`.
+- `tests/test_fuzz.py`: PASS, including embedding table tier/row mutations,
+  valid boundary tables accepted, and manifest fixtures (`1e999`, `NaN`,
+  `-NaN`, fractional, range-overflow) failing cleanly.
+- `tests/test_security.py`: PASS, including download-script symlink/
+  non-regular refusal, mode-0600 temp cleanup, checksum-mismatch cleanup and
+  checksum-before-rename success path.
+- `tests/test_harness.py --json build/test-report.json`: 6 passed, 0 failed,
+  3 skipped (276 adversarial Python checks, 114 HTTP fake-server checks,
+  8 portability checks; unchanged).
+- `scripts/deep_test.sh`: **391 passed, 0 failed** (unchanged; new coverage
+  lives in frontend/fuzz/security suites).
+- `NEUTRINO_SKIP_SLOW=1 tests/test_server.py`: 16 tests OK, 2 skipped
+  (FirstServerTests used a generated sparse fake-weights file at the default
+  path because the real 4.84 GB checkpoint is absent in this offline
+  environment).
+- `python3 tools/bullshit_scan.py --self-test`: `self-test OK (22 fixture
+  findings)`; `python3 tools/bullshit_scan.py . --check`: exits 0 with
+  `findings=0 suppressed=24`.
+
+Current product-source LOC at code commit `7d452e4`: 18,696 LOC in 72 files
+(the Responses-stream tree `42e85a5` was 17,811; security hardening adds 885
+LOC, mostly explicit tests), which is 986 LOC above the 17,710 W0 baseline
+(-5.57% saved) and 3,642 LOC above the 15,054 target. Including the 593-LOC
+audit scanner the tree is 19,289 LOC in 73 files (-1,579 LOC, -8.92% saved vs
+W0; 4,235 LOC above target). Metrics are recorded in
+`docs/stats/ponytail_metrics.json`.
