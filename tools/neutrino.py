@@ -1382,9 +1382,6 @@ def validate_responses_request(req: dict, *, default_effort: Any = "medium",
         raise APIError(400, "request body must be a JSON object")
     _validate_model_field(req)
     stream = _validate_stream(req)
-    if stream:
-        raise APIError(501, "streaming is not implemented for /v1/responses; use /v1/chat/completions for SSE",
-                       type_="not_implemented_error", code="not_implemented")
     instructions = req.get("instructions")
     if instructions is not None and not isinstance(instructions, str):
         raise APIError(400, "instructions must be a string", param="instructions")
@@ -1503,7 +1500,7 @@ def validate_responses_request(req: dict, *, default_effort: Any = "medium",
         chat_req, default_effort=default_effort,
         default_max_tokens=default_max_tokens,
         max_tokens_ceiling=max_tokens_ceiling)
-    parsed["stream"] = False
+    parsed["stream"] = stream
     parsed["include_usage"] = False
     parsed["instructions"] = instructions
     parsed["parallel_tool_calls"] = req.get("parallel_tool_calls", True)
@@ -1928,6 +1925,10 @@ class NeutrinoHandler(BaseHTTPRequestHandler):
 
     def _sse_send(self, obj: dict) -> bool:
         return self._sse_write(b"data: " + self._json_bytes(obj) + b"\n\n")
+
+    def _sse_event(self, event_type: str, obj: dict) -> bool:
+        return self._sse_write(b"event: " + event_type.encode("ascii") + b"\ndata: "
+                               + self._json_bytes(obj) + b"\n\n")
 
     def _sse_write(self, data: bytes) -> bool:
         try:
@@ -2436,7 +2437,7 @@ class NeutrinoHandler(BaseHTTPRequestHandler):
             srv.unregister_cancel(self._cancel_event)
             self._release_generation()
 
-    def _stream_guard(self, run) -> None:
+    def _stream_guard(self, run, error_sender=None) -> None:
         try:
             run()
         except GenerationCancelled:
@@ -2449,11 +2450,14 @@ class NeutrinoHandler(BaseHTTPRequestHandler):
             if not self._client_gone:
                 self.server.metrics.record_error("generation_failed")
                 self._extra["error_code"] = "generation_failed"
-                self._sse_send({"error": {
-                    "message": "generation failed", "type": "server_error",
-                    "param": None, "code": "generation_failed",
-                }})
-                self._sse_done()
+                if error_sender is not None:
+                    error_sender()
+                else:
+                    self._sse_send({"error": {
+                        "message": "generation failed", "type": "server_error",
+                        "param": None, "code": "generation_failed",
+                    }})
+                    self._sse_done()
 
     def _sse_finish(self, cid: str, created: int, obj: str, final_choice: dict,
                     usage: dict, include_usage: bool) -> None:
@@ -2691,15 +2695,64 @@ class NeutrinoHandler(BaseHTTPRequestHandler):
 
         self._stream_guard(run)
 
-    # ---- /v1/responses (minimal, non-streaming) ------------------------------
+    # ---- /v1/responses --------------------------------------------------------
+    @staticmethod
+    def _responses_usage(result: GenResult) -> dict:
+        return {
+            "input_tokens": result.prompt_tokens,
+            "output_tokens": result.completion_tokens,
+            "total_tokens": result.prompt_tokens + result.completion_tokens,
+            "input_tokens_details": {"cached_tokens": result.cached_tokens,
+                                     "cache_write_tokens": 0},
+            "output_tokens_details": {"reasoning_tokens": 0},
+        }
+
+    @staticmethod
+    def _response_object(rid: str, created: int, parsed: dict, req: dict, *,
+                         status: str, output: list, output_text: str = "",
+                         usage: Optional[dict] = None, incomplete_details=None,
+                         error=None, fermion_stats: Optional[dict] = None,
+                         reasoning_content: Optional[str] = None) -> dict:
+        body: dict[str, Any] = {
+            "id": rid, "object": "response", "created_at": created,
+            "status": status, "error": error,
+            "incomplete_details": incomplete_details,
+            "instructions": parsed.get("instructions"),
+            "model": MODEL_ID,
+            "output": output,
+            "output_text": output_text,
+            "parallel_tool_calls": parsed.get("parallel_tool_calls", True),
+            "tool_choice": parsed.get("tool_choice") or "auto",
+            "tools": parsed.get("tools") or [],
+            "max_output_tokens": parsed.get("max_tokens"),
+            "previous_response_id": None,
+            "store": False,
+            "truncation": "disabled",
+            "metadata": {},
+            "reasoning": {"effort": parsed.get("effort", "medium"), "summary": None},
+            "text": {"format": {"type": "text"}},
+            "temperature": parsed.get("temperature"),
+            "top_p": parsed.get("top_p"),
+            "user": req.get("user") if isinstance(req.get("user"), str) else None,
+            "usage": usage,
+        }
+        if fermion_stats is not None:
+            body["fermion_stats"] = fermion_stats
+        if reasoning_content:
+            body["reasoning_content"] = reasoning_content
+        return body
+
     def _responses(self):
         srv, req, parsed, prompt_override = self._parse_chat_body(validate_responses_request)
-        self._extra["stream"] = False
+        self._extra["stream"] = parsed["stream"]
         rid = "resp_" + uuid.uuid4().hex[:24]
         created = int(time.time())
         with self._generation_session() as streams:
             gen_stream = self._generate_chat_stream(srv, parsed, prompt_override)
             streams.append(gen_stream)
+            if parsed["stream"]:
+                self._stream_responses(gen_stream, parsed, req, rid, created)
+                return
             result, stats = self._collect_stream_result(gen_stream)
             self._record_result(result, stats)
             output = []
@@ -2719,41 +2772,222 @@ class NeutrinoHandler(BaseHTTPRequestHandler):
                     "name": tc["function"]["name"],
                 })
             status = "incomplete" if result.finish_reason == "length" else "completed"
-            body = {
-                "id": rid, "object": "response", "created_at": created,
-                "status": status, "error": None,
-                "incomplete_details": ({"reason": "max_output_tokens"}
-                                       if status == "incomplete" else None),
-                "instructions": parsed.get("instructions"),
-                "model": MODEL_ID,
-                "output": output,
-                "output_text": result.content,
-                "parallel_tool_calls": parsed.get("parallel_tool_calls", True),
-                "tool_choice": parsed.get("tool_choice") or "auto",
-                "tools": parsed.get("tools") or [],
-                "max_output_tokens": parsed.get("max_tokens"),
-                "previous_response_id": None,
-                "store": False,
-                "truncation": "disabled",
-                "metadata": {},
-                "reasoning": {"effort": parsed.get("effort", "medium"), "summary": None},
-                "text": {"format": {"type": "text"}},
-                "temperature": parsed.get("temperature"),
-                "top_p": parsed.get("top_p"),
-                "user": req.get("user") if isinstance(req.get("user"), str) else None,
-                "usage": {
-                    "input_tokens": result.prompt_tokens,
-                    "output_tokens": result.completion_tokens,
-                    "total_tokens": result.prompt_tokens + result.completion_tokens,
-                    "input_tokens_details": {"cached_tokens": result.cached_tokens,
-                                             "cache_write_tokens": 0},
-                    "output_tokens_details": {"reasoning_tokens": 0},
-                },
-                "fermion_stats": self._stats(result, stats),
-            }
-            if result.reasoning_content:
-                body["reasoning_content"] = result.reasoning_content
+            body = self._response_object(
+                rid, created, parsed, req, status=status, output=output,
+                output_text=result.content,
+                usage=self._responses_usage(result),
+                incomplete_details=({"reason": "max_output_tokens"}
+                                    if status == "incomplete" else None),
+                fermion_stats=self._stats(result, stats),
+                reasoning_content=result.reasoning_content or None,
+            )
             self._send_json(body)
+
+    def _stream_responses(self, gen_stream, parsed: dict, req: dict, rid: str, created: int):
+        self._start_sse()
+        seq = 0
+
+        def emit(event_type: str, fields: dict) -> bool:
+            nonlocal seq
+            payload = {"type": event_type, "sequence_number": seq}
+            payload.update(fields)
+            seq += 1
+            return self._sse_event(event_type, payload)
+
+        initial = self._response_object(rid, created, parsed, req,
+                                        status="in_progress", output=[])
+        if not emit("response.created", {"response": initial}):
+            return
+        if not emit("response.in_progress", {"response": initial}):
+            return
+
+        output_items: list[tuple[int, dict]] = []
+        next_output_index = 0
+        reasoning_state: Optional[dict] = None
+        message_state: Optional[dict] = None
+        all_reasoning: list[str] = []
+
+        def close_reasoning() -> bool:
+            nonlocal reasoning_state
+            st = reasoning_state
+            if st is None:
+                return True
+            reasoning_state = None
+            iid, idx, text = st["item_id"], st["output_index"], st["text"]
+            part = {"type": "summary_text", "text": text}
+            if not emit("response.reasoning_summary_text.done", {
+                    "item_id": iid, "output_index": idx, "summary_index": 0, "text": text}):
+                return False
+            if not emit("response.reasoning_summary_part.done", {
+                    "item_id": iid, "output_index": idx, "summary_index": 0, "part": part}):
+                return False
+            item = {"id": iid, "type": "reasoning", "status": "completed",
+                    "summary": [part]}
+            if not emit("response.output_item.done", {"output_index": idx, "item": item}):
+                return False
+            output_items.append((idx, item))
+            return True
+
+        def open_reasoning() -> Optional[dict]:
+            nonlocal next_output_index, reasoning_state
+            if reasoning_state is not None:
+                return reasoning_state
+            idx = next_output_index
+            next_output_index += 1
+            iid = "rs_" + uuid.uuid4().hex[:24]
+            item = {"id": iid, "type": "reasoning", "status": "in_progress", "summary": []}
+            st = {"item_id": iid, "output_index": idx, "text": ""}
+            reasoning_state = st
+            if not emit("response.output_item.added", {"output_index": idx, "item": item}):
+                return None
+            if not emit("response.reasoning_summary_part.added", {
+                    "item_id": iid, "output_index": idx, "summary_index": 0,
+                    "part": {"type": "summary_text", "text": ""}}):
+                return None
+            return st
+
+        def open_message() -> Optional[dict]:
+            nonlocal next_output_index, message_state
+            if message_state is not None:
+                return message_state
+            idx = next_output_index
+            next_output_index += 1
+            iid = "msg_" + uuid.uuid4().hex[:24]
+            item = {"id": iid, "type": "message", "status": "in_progress",
+                    "role": "assistant", "content": []}
+            st = {"item_id": iid, "output_index": idx, "text": ""}
+            message_state = st
+            if not emit("response.output_item.added", {"output_index": idx, "item": item}):
+                return None
+            if not emit("response.content_part.added", {
+                    "item_id": iid, "output_index": idx, "content_index": 0,
+                    "part": {"type": "output_text", "text": "", "annotations": []}}):
+                return None
+            return st
+
+        def close_message() -> bool:
+            nonlocal message_state
+            st = message_state
+            if st is None:
+                return True
+            message_state = None
+            iid, idx, text = st["item_id"], st["output_index"], st["text"]
+            part = {"type": "output_text", "text": text, "annotations": []}
+            if not emit("response.output_text.done", {
+                    "item_id": iid, "output_index": idx, "content_index": 0, "text": text}):
+                return False
+            if not emit("response.content_part.done", {
+                    "item_id": iid, "output_index": idx, "content_index": 0, "part": part}):
+                return False
+            item = {"id": iid, "type": "message", "status": "completed",
+                    "role": "assistant", "content": [part]}
+            if not emit("response.output_item.done", {"output_index": idx, "item": item}):
+                return False
+            output_items.append((idx, item))
+            return True
+
+        def emit_tool_call(tc: dict) -> bool:
+            nonlocal next_output_index
+            idx = next_output_index
+            next_output_index += 1
+            iid = "fc_" + uuid.uuid4().hex[:24]
+            call_id = tc["id"]
+            name = tc["function"]["name"]
+            arguments = tc["function"]["arguments"]
+            added = {"id": iid, "type": "function_call", "status": "in_progress",
+                     "arguments": "", "call_id": call_id, "name": name}
+            if not emit("response.output_item.added", {"output_index": idx, "item": added}):
+                return False
+            if not emit("response.function_call_arguments.delta", {
+                    "item_id": iid, "output_index": idx, "delta": arguments}):
+                return False
+            if not emit("response.function_call_arguments.done", {
+                    "item_id": iid, "output_index": idx, "arguments": arguments}):
+                return False
+            item = {"id": iid, "type": "function_call", "status": "completed",
+                    "arguments": arguments, "call_id": call_id, "name": name}
+            if not emit("response.output_item.done", {"output_index": idx, "item": item}):
+                return False
+            output_items.append((idx, item))
+            return True
+
+        def run():
+            result = None
+            stats = None
+            for ev in gen_stream:
+                typ = ev.get("type")
+                if typ == "delta":
+                    text = ev.get("text", "")
+                    if not text:
+                        continue
+                    if ev.get("field", "content") == "reasoning_content":
+                        st = open_reasoning()
+                        if st is None:
+                            return
+                        st["text"] += text
+                        all_reasoning.append(text)
+                        if not emit("response.reasoning_summary_text.delta", {
+                                "item_id": st["item_id"], "output_index": st["output_index"],
+                                "summary_index": 0, "delta": text}):
+                            return
+                    else:
+                        if not close_reasoning():
+                            return
+                        st = open_message()
+                        if st is None:
+                            return
+                        st["text"] += text
+                        if not emit("response.output_text.delta", {
+                                "item_id": st["item_id"], "output_index": st["output_index"],
+                                "content_index": 0, "delta": text}):
+                            return
+                elif typ == "tool_call":
+                    if not close_reasoning():
+                        return
+                    if not emit_tool_call(ev["tool_call"]):
+                        return
+                elif typ == "done":
+                    result = ev["result"]
+                    stats = ev.get("stats")
+                elif typ == "progress":
+                    if not self._sse_comment():
+                        return
+            if result is None:
+                raise RuntimeError("generation produced no result")
+            if not close_reasoning():
+                return
+            if message_state is None and (result.content or not result.tool_calls):
+                st = open_message()
+                if st is None:
+                    return
+                if result.content and not st["text"]:
+                    st["text"] = result.content
+            if not close_message():
+                return
+            self._record_result(result, stats)
+            output = [item for _, item in sorted(output_items, key=lambda pair: pair[0])]
+            status = "incomplete" if result.finish_reason == "length" else "completed"
+            final = self._response_object(
+                rid, created, parsed, req, status=status, output=output,
+                output_text=result.content,
+                usage=self._responses_usage(result),
+                incomplete_details=({"reason": "max_output_tokens"}
+                                    if status == "incomplete" else None),
+                fermion_stats=self._stats(result, stats),
+                reasoning_content=(result.reasoning_content
+                                   or ("".join(all_reasoning) or None)),
+            )
+            terminal = "response.completed" if status == "completed" else "response.incomplete"
+            emit(terminal, {"response": final})
+
+        def error_sender():
+            emit("error", {
+                "code": "generation_failed", "message": "generation failed", "param": None,
+                "error": {"message": "generation failed", "type": "server_error",
+                          "param": None, "code": "generation_failed"},
+            })
+
+        self._stream_guard(run, error_sender=error_sender)
 
 
 def make_server(gen: Generator, host: str, port: int, default_effort: Any = "medium",

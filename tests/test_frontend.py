@@ -165,4 +165,359 @@ for _started in (False, True):
     else:
         assert _h._status == 500
 
+
+# ---------------------------------------------------------------------------
+# /v1/responses streaming (fake engine, offline)
+# ---------------------------------------------------------------------------
+import json as _json  # noqa: E402
+import socket as _socket  # noqa: E402
+import threading as _threading  # noqa: E402
+import time as _time  # noqa: E402
+
+sys.path.insert(0, str(ROOT / "tests"))
+import neutrino as _nv  # noqa: E402
+from test_support import (  # noqa: E402
+    CONTENT_TEXT, END_MESSAGE, EOS, THINKING, TOOL_JSON, FakeEngine, fake_server,
+    http_request, json_request, responses_sse_events, text_seq, tok_ids,
+)
+
+
+def _resp_stream(port, payload, timeout=10.0):
+    status, rh, raw = http_request(port, "POST", "/v1/responses", obj=payload, timeout=timeout)
+    assert status == 200, (status, raw[:400])
+    assert rh.get("content-type", "").startswith("text/event-stream"), rh
+    assert b"data: [DONE]" not in raw, raw[:400]
+    return raw, responses_sse_events(raw)
+
+
+def _check_common(events, *, status="completed"):
+    assert len(events) >= 2
+    assert [e["sequence_number"] for e in events] == list(range(len(events))), events
+    assert events[0]["type"] == "response.created"
+    assert events[1]["type"] == "response.in_progress"
+    rid = events[0]["response"]["id"]
+    assert rid.startswith("resp_")
+    assert events[1]["response"]["id"] == rid
+    assert events[0]["response"]["status"] == "in_progress"
+    assert events[0]["response"]["output"] == []
+    assert events[0]["response"]["object"] == "response"
+    assert events[-1]["type"] == ("response.completed" if status == "completed"
+                                  else "response.incomplete")
+    final = events[-1]["response"]
+    assert final["id"] == rid and final["status"] == status
+    assert final["object"] == "response" and final["error"] is None
+    return rid, final
+
+
+# validation accepts stream and preserves sampling/limit fields
+_rs = _nv.validate_responses_request({
+    "input": [{"role": "user", "content": "hi"}],
+    "instructions": "Be brief.",
+    "stream": True,
+    "max_output_tokens": 9,
+    "temperature": 0.25,
+    "top_p": 0.75,
+    "stop": ["STOP"],
+    "reasoning": {"effort": "low"},
+})
+assert _rs["stream"] is True and _rs["max_tokens"] == 9
+assert _rs["temperature"] == 0.25 and _rs["top_p"] == 0.75
+assert _rs["stop"] == ["STOP"] and _rs["instructions"] == "Be brief."
+assert _nv.validate_responses_request({"input": "x"})["stream"] is False
+
+# text streaming: event order, ids/indices, sequence numbers, usage, nonstream shape
+with fake_server(max_seq=512, default_effort="none", default_max_tokens=32) as (srv, fake):
+    port = srv.server_address[1]
+    fake.set_seq(text_seq(tok, "Hello world"))
+    raw, events = _resp_stream(port, {
+        "input": "hi", "instructions": "Be kind.", "stream": True,
+        "max_output_tokens": 16, "temperature": 0,
+    })
+    assert b"event: response.created\n" in raw and b"event: response.completed\n" in raw
+    assert b"data: [DONE]" not in raw
+    rid, final = _check_common(events)
+    assert events[0]["response"]["instructions"] == "Be kind."
+    types = [e["type"] for e in events]
+    for needed in ("response.output_item.added", "response.content_part.added",
+                   "response.output_text.delta", "response.output_text.done",
+                   "response.content_part.done", "response.output_item.done",
+                   "response.completed"):
+        assert needed in types, (needed, types)
+    added = next(e for e in events if e["type"] == "response.output_item.added")
+    assert added["output_index"] == 0
+    assert added["item"]["id"].startswith("msg_") and added["item"]["type"] == "message"
+    assert added["item"]["status"] == "in_progress" and added["item"]["role"] == "assistant"
+    item_id = added["item"]["id"]
+    part_added = next(e for e in events if e["type"] == "response.content_part.added")
+    assert part_added["item_id"] == item_id and part_added["output_index"] == 0
+    assert part_added["content_index"] == 0
+    assert part_added["part"] == {"type": "output_text", "text": "", "annotations": []}
+    deltas = [e for e in events if e["type"] == "response.output_text.delta"]
+    assert deltas and "".join(e["delta"] for e in deltas) == "Hello world"
+    assert all(e["item_id"] == item_id and e["output_index"] == 0 and e["content_index"] == 0
+               for e in deltas)
+    done = next(e for e in events if e["type"] == "response.output_text.done")
+    assert done["item_id"] == item_id and done["text"] == "Hello world"
+    part_done = next(e for e in events if e["type"] == "response.content_part.done")
+    assert part_done["item_id"] == item_id
+    assert part_done["part"]["text"] == "Hello world"
+    item_done = next(e for e in events if e["type"] == "response.output_item.done")
+    assert item_done["output_index"] == 0 and item_done["item"]["id"] == item_id
+    assert item_done["item"]["status"] == "completed"
+    assert item_done["item"]["content"][0]["text"] == "Hello world"
+    # completed response matches non-stream shape and carries usage
+    assert final["output_text"] == "Hello world"
+    assert [o["type"] for o in final["output"]] == ["message"]
+    assert final["output"][0]["id"] == item_id
+    assert final["output"][0]["content"][0]["text"] == "Hello world"
+    usage = final["usage"]
+    assert usage["total_tokens"] == usage["input_tokens"] + usage["output_tokens"]
+    assert usage["input_tokens"] > 0 and usage["output_tokens"] >= 1
+    assert usage["input_tokens_details"]["cached_tokens"] == 0
+    assert usage["output_tokens_details"]["reasoning_tokens"] == 0
+    assert final["fermion_stats"]["completion_tokens"] == usage["output_tokens"]
+    # nonstream response shape unchanged
+    fake.set_seq(text_seq(tok, "Hello world"))
+    st, _, body, rb = json_request(port, "POST", "/v1/responses", obj={
+        "input": "hi", "instructions": "Be kind.", "max_output_tokens": 16, "temperature": 0,
+    })
+    assert st == 200, (st, rb)
+    expected_keys = {
+        "id", "object", "created_at", "status", "error", "incomplete_details",
+        "instructions", "model", "output", "output_text", "parallel_tool_calls",
+        "tool_choice", "tools", "max_output_tokens", "previous_response_id", "store",
+        "truncation", "metadata", "reasoning", "text", "temperature", "top_p",
+        "user", "usage", "fermion_stats",
+    }
+    assert expected_keys <= set(body) and body["id"].startswith("resp_")
+    assert body["output_text"] == "Hello world" and body["status"] == "completed"
+    assert body["output"][0]["content"][0]["text"] == "Hello world"
+    assert body["usage"]["input_tokens_details"]["cache_write_tokens"] == 0
+
+# reasoning/thinking path: reasoning summary events then message at next output index
+with fake_server(max_seq=512, default_effort="none", default_max_tokens=32) as (srv, fake):
+    port = srv.server_address[1]
+    fake.set_seq([THINKING] + tok_ids(tok, "plan") + [END_MESSAGE, CONTENT_TEXT]
+                 + tok_ids(tok, "Hello") + [EOS])
+    _, events = _resp_stream(port, {
+        "input": "hi", "stream": True, "max_output_tokens": 32,
+        "temperature": 0, "reasoning_effort": "low",
+    })
+    _, final = _check_common(events)
+    types = [e["type"] for e in events]
+    for needed in ("response.reasoning_summary_part.added",
+                   "response.reasoning_summary_text.delta",
+                   "response.reasoning_summary_text.done",
+                   "response.reasoning_summary_part.done"):
+        assert needed in types, (needed, types)
+    r_added = next(e for e in events if e["type"] == "response.output_item.added"
+                   and e["item"]["type"] == "reasoning")
+    assert r_added["output_index"] == 0 and r_added["item"]["id"].startswith("rs_")
+    r_id = r_added["item"]["id"]
+    r_deltas = [e for e in events if e["type"] == "response.reasoning_summary_text.delta"]
+    assert "".join(e["delta"] for e in r_deltas) == "plan"
+    assert all(e["item_id"] == r_id and e["output_index"] == 0 and e["summary_index"] == 0
+               for e in r_deltas)
+    r_done = next(e for e in events if e["type"] == "response.reasoning_summary_text.done")
+    assert r_done["item_id"] == r_id and r_done["text"] == "plan"
+    m_added = next(e for e in events if e["type"] == "response.output_item.added"
+                   and e["item"]["type"] == "message")
+    assert m_added["output_index"] == 1
+    assert final["output_text"] == "Hello"
+    assert [o["type"] for o in final["output"]] == ["reasoning", "message"]
+    assert final["output"][0]["id"] == r_id
+    assert final["output"][0]["summary"][0]["text"] == "plan"
+    assert final["reasoning_content"] == "plan"
+
+# tool call path: function_call item lifecycle matches non-stream output shape
+with fake_server(max_seq=512, default_effort="none", default_max_tokens=32) as (srv, fake):
+    port = srv.server_address[1]
+    tool_json = '{"name":"get_weather","args":{"city":"Paris"}}'
+    fake.set_seq([TOOL_JSON] + tok_ids(tok, tool_json) + [END_MESSAGE, EOS])
+    _, events = _resp_stream(port, {
+        "input": "weather?", "stream": True, "max_output_tokens": 64, "temperature": 0,
+        "tools": [{"type": "function", "name": "get_weather",
+                   "parameters": {"type": "object"}}],
+        "tool_choice": "auto",
+    })
+    _, final = _check_common(events)
+    added = next(e for e in events if e["type"] == "response.output_item.added")
+    assert added["output_index"] == 0 and added["item"]["type"] == "function_call"
+    assert added["item"]["status"] == "in_progress" and added["item"]["arguments"] == ""
+    assert added["item"]["name"] == "get_weather"
+    assert added["item"]["call_id"].startswith("call_")
+    fc_id = added["item"]["id"]
+    assert fc_id.startswith("fc_")
+    adelta = next(e for e in events if e["type"] == "response.function_call_arguments.delta")
+    assert adelta["item_id"] == fc_id and adelta["output_index"] == 0
+    assert adelta["delta"] == '{"city":"Paris"}'
+    adone = next(e for e in events if e["type"] == "response.function_call_arguments.done")
+    assert adone["item_id"] == fc_id and adone["arguments"] == '{"city":"Paris"}'
+    item_done = next(e for e in events if e["type"] == "response.output_item.done")
+    assert item_done["item"]["id"] == fc_id and item_done["item"]["status"] == "completed"
+    assert item_done["item"]["type"] == "function_call"
+    assert final["output_text"] == ""
+    assert [o["type"] for o in final["output"]] == ["function_call"]
+    fc = final["output"][0]
+    assert fc["id"] == fc_id and fc["name"] == "get_weather"
+    assert fc["arguments"] == '{"city":"Paris"}' and fc["call_id"] == added["item"]["call_id"]
+
+# max_output_tokens truncation -> response.incomplete; stop holdback respected
+with fake_server(max_seq=512, default_effort="none", default_max_tokens=32) as (srv, fake):
+    port = srv.server_address[1]
+    fake.set_seq(text_seq(tok, "Hello world"))
+    _, events = _resp_stream(port, {
+        "input": "hi", "stream": True, "max_output_tokens": 1, "temperature": 0,
+    })
+    _, final = _check_common(events, status="incomplete")
+    assert final["incomplete_details"] == {"reason": "max_output_tokens"}
+    assert final["usage"]["output_tokens"] == 1
+    assert "Hello world" != final["output_text"]
+    fake.set_seq(text_seq(tok, "Hello world"))
+    raw, events = _resp_stream(port, {
+        "input": "hi", "stream": True, "max_output_tokens": 16, "temperature": 0,
+        "stop": ["lo w"],
+    })
+    _, final = _check_common(events)
+    deltas = "".join(e["delta"] for e in events if e["type"] == "response.output_text.delta")
+    assert deltas == "Hel" and final["output_text"] == "Hel"
+    assert "lo w" not in raw.decode("utf-8", "replace")
+
+# prompt cache reused across a nonstream turn followed by a streaming turn
+with fake_server(max_seq=4096, default_effort="none", default_max_tokens=32) as (srv, fake):
+    port = srv.server_address[1]
+    msgs1 = [{"role": "system", "content": "You are Neutrino-2. " + "Be exact. " * 30},
+             {"role": "user", "content": "First question?"}]
+    fake.set_seq(text_seq(tok, "First answer."))
+    st1, _, b1, raw1 = json_request(port, "POST", "/v1/responses", obj={
+        "messages": msgs1, "reasoning_effort": "none", "max_output_tokens": 24,
+        "temperature": 0,
+    })
+    assert st1 == 200 and b1["usage"]["input_tokens_details"]["cached_tokens"] == 0, raw1[:200]
+    msgs2 = msgs1 + [{"role": "assistant", "content": "First answer."},
+                     {"role": "user", "content": "Second question?"}]
+    resets_before = fake.reset_count
+    fake.set_seq(text_seq(tok, "Second answer."))
+    _, events = _resp_stream(port, {
+        "messages": msgs2, "stream": True, "reasoning_effort": "none",
+        "max_output_tokens": 24, "temperature": 0,
+    })
+    _, final = _check_common(events)
+    assert final["usage"]["input_tokens_details"]["cached_tokens"] > 0
+    assert fake.reset_count == resets_before
+    assert final["fermion_stats"]["cache_source"] == "previous_turn"
+    assert final["fermion_stats"]["prefill_new_tokens"] == (
+        final["usage"]["input_tokens"] - final["usage"]["input_tokens_details"]["cached_tokens"])
+
+# disconnect mid-stream cancels generation, releases slot, and next request succeeds
+with fake_server(max_seq=512, default_effort="none", default_max_tokens=256,
+                 queue_timeout=5.0, client_timeout=5.0) as (srv, fake):
+    port = srv.server_address[1]
+    fake.set_seq([tok_ids(tok, "a")[0]] * 400 + [EOS])
+    fake.hook = lambda eng, token: _time.sleep(0.01)
+    body = _json.dumps({"input": "stream forever", "stream": True,
+                        "max_output_tokens": 256, "temperature": 0}).encode()
+    raw_req = (b"POST /v1/responses HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+               b"Content-Type: application/json\r\n"
+               + f"Content-Length: {len(body)}\r\n".encode()
+               + b"Connection: close\r\n\r\n" + body)
+    sock = _socket.create_connection(("127.0.0.1", port), timeout=5)
+    sock.sendall(raw_req)
+    got = b""
+    deadline = _time.monotonic() + 3
+    while b"event: response.created" not in got and _time.monotonic() < deadline:
+        try:
+            chunk = sock.recv(4096)
+        except _socket.timeout:
+            break
+        if not chunk:
+            break
+        got += chunk
+    sock.close()
+    assert b"event: response.created" in got, got[:200]
+    deadline = _time.monotonic() + 5
+    while _time.monotonic() < deadline:
+        with srv.active_lock:
+            active = srv.active_generations
+        if active == 0 and srv.metrics.cancelled >= 1:
+            break
+        _time.sleep(0.05)
+    with srv.active_lock:
+        active = srv.active_generations
+    assert srv.metrics.cancelled >= 1 and active == 0, (srv.metrics.cancelled, active)
+    # reconnect works after cleanup
+    fake.hook = None
+    fake.set_seq(text_seq(tok, "ok"))
+    _, events = _resp_stream(port, {"input": "again", "stream": True,
+                                    "max_output_tokens": 8, "temperature": 0})
+    _, final = _check_common(events)
+    assert final["output_text"] == "ok"
+    with srv.active_lock:
+        assert srv.active_generations == 0
+
+# single-slot queue: a second streaming request gets a 429 while the first runs
+with fake_server(max_seq=512, default_effort="none", default_max_tokens=16,
+                 queue_timeout=0.2, client_timeout=5.0) as (srv, fake):
+    port = srv.server_address[1]
+    fake.set_seq(text_seq(tok, "first"))
+    entered = _threading.Event()
+    release = _threading.Event()
+
+    def _block(eng, token):
+        if not entered.is_set():
+            entered.set()
+            release.wait(5.0)
+
+    fake.hook = _block
+    holder = {}
+
+    def _first():
+        try:
+            holder["res"] = http_request(port, "POST", "/v1/responses", obj={
+                "input": "first", "stream": True, "max_output_tokens": 8, "temperature": 0,
+            }, timeout=10)
+        except Exception as e:  # noqa: BLE001
+            holder["err"] = f"{type(e).__name__}: {e}"
+
+    t = _threading.Thread(target=_first)
+    t.start()
+    try:
+        assert entered.wait(timeout=3.0)
+        st, rh, body, _ = json_request(port, "POST", "/v1/responses", obj={
+            "input": "second", "stream": True, "max_output_tokens": 8, "temperature": 0,
+        })
+        assert st == 429 and rh.get("retry-after") == "1", (st, rh, body)
+        assert body["error"]["code"] == "queue_timeout", body
+    finally:
+        release.set()
+        t.join(timeout=10)
+    assert "res" in holder, holder
+    st, rh, raw = holder["res"]
+    assert st == 200 and b"event: response.completed" in raw
+
+# engine error mid-stream becomes a sanitized SSE error event without [DONE]
+with fake_server(max_seq=512, default_effort="none", default_max_tokens=32) as (srv, fake):
+    port = srv.server_address[1]
+    leak_value = "INTERNAL_PATH_/root/key"
+    fake.set_seq(text_seq(tok, "ok"))
+
+    def _explode(eng, token):
+        raise RuntimeError(f"Vulkan device lost {leak_value}")
+
+    fake.hook = _explode
+    st, rh, raw = http_request(port, "POST", "/v1/responses", obj={
+        "input": "hi", "stream": True, "max_output_tokens": 8, "temperature": 0,
+    })
+    assert st == 200 and rh.get("content-type", "").startswith("text/event-stream")
+    text = raw.decode("utf-8", "replace")
+    assert leak_value not in text and "Traceback" not in text
+    assert "data: [DONE]" not in text
+    events = responses_sse_events(raw)
+    assert events[-1]["type"] == "error"
+    err = events[-1]
+    assert err["code"] == "generation_failed" and err["message"] == "generation failed"
+    assert err["param"] is None and err["error"]["type"] == "server_error"
+    assert err["error"]["code"] == "generation_failed"
+    assert srv.gen.failed and srv.shutdown_event.is_set()
+
 print("frontend tests passed")

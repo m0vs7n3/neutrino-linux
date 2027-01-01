@@ -338,8 +338,8 @@ class FirstServerTests(unittest.TestCase):
             self.port, "POST", "/v1/responses", obj={"input": 123})
         assert_error(self, status, body, 400)
         status, _, body, _ = json_request(
-            self.port, "POST", "/v1/responses", obj={"input": "hi", "stream": True})
-        assert_error(self, status, body, 501, "not_implemented")
+            self.port, "POST", "/v1/responses", obj={"input": "hi", "stream": "yes"})
+        assert_error(self, status, body, 400)
         status, _, body, _ = json_request(
             self.port, "POST", "/v1/responses",
             obj={"input": " ".join(["hello"] * 300), "max_output_tokens": 4})

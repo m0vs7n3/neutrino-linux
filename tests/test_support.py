@@ -442,3 +442,35 @@ def chat_sse_summary(raw: bytes):
         reasoning += d.get("reasoning_content", "")
         tool_deltas.extend(d.get("tool_calls", []))
     return content, reasoning, tool_deltas, finish
+
+
+def responses_sse_events(raw: bytes) -> list[dict]:
+    """Parse named Responses SSE events (event: + data:) without [DONE]."""
+    text = raw.decode("utf-8", "replace").replace("\r\n", "\n")
+    events = []
+    for block in text.split("\n\n"):
+        lines = [ln for ln in block.split("\n") if ln.strip()]
+        if not lines:
+            continue
+        if all(ln.startswith(":") for ln in lines):
+            continue
+        name = None
+        data_lines = []
+        for ln in lines:
+            if ln.startswith("event: "):
+                if name is not None:
+                    raise AssertionError("duplicate event field in SSE block")
+                name = ln[len("event: "):]
+            elif ln.startswith("data: "):
+                data_lines.append(ln[len("data: "):])
+            else:
+                raise AssertionError(f"unexpected SSE line: {ln!r}")
+        if name is None or len(data_lines) != 1:
+            raise AssertionError(f"malformed Responses SSE block: {lines!r}")
+        if data_lines[0] == "[DONE]":
+            raise AssertionError("Responses SSE must not contain [DONE]")
+        obj = json.loads(data_lines[0])
+        if obj.get("type") != name:
+            raise AssertionError(f"event name {name!r} != payload type {obj.get('type')!r}")
+        events.append(obj)
+    return events

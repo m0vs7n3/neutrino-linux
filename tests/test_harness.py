@@ -440,12 +440,12 @@ def suite_adversarial(s: Suite) -> None:
     ]
     for name, payload in bad_resp:
         s.check_err(f"responses rejects {name}", lambda p=payload: nv.validate_responses_request(p), 400)
-    s.check_err("responses streaming 501", lambda: nv.validate_responses_request({"input": "x", "stream": True}),
-                501, code="not_implemented")
-    try:
-        nv.validate_responses_request({"input": "x", "stream": True})
-    except nv.APIError as e:
-        s.check_eq("responses streaming error type", e.type, "not_implemented_error")
+    rs = nv.validate_responses_request({"input": "x", "stream": True,
+                                        "max_output_tokens": 7, "temperature": 0.2,
+                                        "top_p": 0.8, "stop": ["END"]})
+    s.check("responses streaming parsed", rs["stream"] is True, rs)
+    s.check("responses streaming keeps sampling/limit fields", rs["max_tokens"] == 7
+            and rs["temperature"] == 0.2 and rs["top_p"] == 0.8 and rs["stop"] == ["END"], rs)
 
     # ---- parser vs incremental parser ------------------------------------
     raw_reason = ("<|message_model|><|content_thinking|>2+2=4.<|end_message|>"
@@ -919,10 +919,13 @@ def _suite_http_body(s: Suite) -> None:
         s.check("completions multi-prompt 400", is_error_envelope(status, body, 400), body)
         status, _, body, _ = json_request(port, "POST", "/v1/responses", obj={})
         s.check("responses missing input 400", is_error_envelope(status, body, 400), body)
-        status, _, body, _ = json_request(port, "POST", "/v1/responses", obj={"input": "hi", "stream": True})
-        s.check("responses stream 501 envelope",
-                is_error_envelope(status, body, 501, "not_implemented")
-                and body and body["error"]["type"] == "not_implemented_error", body)
+        fake.set_seq(text_seq(tok, "Hello"))
+        status, rh, raw = http_request(port, "POST", "/v1/responses",
+                                       obj={"input": "hi", "stream": True, "max_output_tokens": 8})
+        s.check("responses stream 200 SSE",
+                status == 200 and rh.get("content-type", "").startswith("text/event-stream")
+                and b"event: response.created" in raw and b"event: response.completed" in raw
+                and b"data: [DONE]" not in raw, (status, rh, raw[:300]))
         long_msg = " ".join(["hello"] * 300)
         status, _, body, _ = json_request(port, "POST", "/v1/chat/completions",
                                           obj={"messages": [{"role": "user", "content": long_msg}], "max_tokens": 4})
