@@ -102,7 +102,7 @@ compatible and is implemented on top of `generate_stream()`).
 | `GET` | `/` | Small service description |
 | `POST` | `/v1/chat/completions`, `/chat/completions` | Chat completion, streaming or non-streaming |
 | `POST` | `/v1/completions`, `/completions` | Raw text completion, streaming or non-streaming |
-| `POST` | `/v1/responses`, `/responses` | Minimal Responses API (non-streaming; `stream:true` returns 501) |
+| `POST` | `/v1/responses`, `/responses` | Responses API (non-streaming JSON or Responses-style SSE with `stream:true`) |
 | `OPTIONS` | any | CORS preflight (204) |
 
 Successful responses carry `X-Request-ID` (echoing an incoming
@@ -129,7 +129,6 @@ All errors use the OpenAI error envelope:
 | 413 | Body exceeds `--max-body-bytes` (`code: "request_too_large"`) |
 | 429 | Single generation slot not available within `--queue-timeout` (`code: "queue_timeout"`, `Retry-After: 1`) |
 | 500 | Engine/generation failure (e.g. Vulkan device lost); `/health` then returns 503 and `serve` exits so systemd can restart it |
-| 501 | `/v1/responses` with `stream:true` |
 | 503 | All `--max-request-threads` HTTP handler slots are busy (`code: "too_many_requests"`, `type: "server_error"`); returned before a handler thread is started |
 
 JSON bodies must be valid strict JSON (non-finite numbers such as `NaN` /
@@ -254,10 +253,11 @@ rejected (400). Marker tokens truncate the completion text. Streaming emits
 extra `choices: []` usage chunk only when `include_usage` is true, and
 `data: [DONE]`.
 
-### `POST /v1/responses` (minimal)
+### `POST /v1/responses`
 
-Non-streaming only (`stream: true` → 501). Accepts `input` as a string, list of
-message items, or list of strings; `messages` is also accepted. Previous
+Accepts `input` as a string, list of message items, or list of strings;
+`messages` is also accepted; `stream: true` selects Responses-style SSE
+(no `[DONE]`). Previous
 `output` items can be passed back: `message` content with `output_text` parts
 is normalized, `function_call` items require `call_id`/`name`/string
 `arguments`, `function_call_output` requires `call_id` and string or text-part
@@ -279,7 +279,54 @@ tool calls), a convenience top-level `output_text`, `tools`, `tool_choice`,
 `output_tokens`, `total_tokens`, `input_tokens_details` with
 `cached_tokens`/`cache_write_tokens`, `output_tokens_details` with
 `reasoning_tokens`). `reasoning_content` is included at top level when
-present.
+present. This non-streaming response shape is unchanged.
+
+#### Responses streaming (`stream: true`)
+
+SSE frames use named events: each frame is `event: <type>` followed by
+`data: <json>`, where the JSON object carries the same `type` and a
+monotonically increasing `sequence_number` starting at 0. The response ends
+with a terminal `response.completed` or `response.incomplete` event and then
+connection close; **there is no `data: [DONE]`** (that terminator is specific
+to chat/completions). The emitted event set is:
+
+| Event type | Key fields | When |
+|---|---|---|
+| `response.created` | `response` (status `in_progress`, `output: []`, `usage: null`) | First frame |
+| `response.in_progress` | `response` | Second frame |
+| `response.output_item.added` | `output_index`, `item` | Item starts (`message`/`reasoning`/`function_call`) |
+| `response.content_part.added` | `item_id`, `output_index`, `content_index`, `part` | Message text part opens (`output_text`, empty `annotations: []`) |
+| `response.output_text.delta` | `item_id`, `output_index`, `content_index`, `delta` | Each live content delta |
+| `response.output_text.done` | `item_id`, `output_index`, `content_index`, `text` | Full message text |
+| `response.content_part.done` | `item_id`, `output_index`, `content_index`, `part` | Completed `output_text` part |
+| `response.output_item.done` | `output_index`, `item` | Item completes with final content/arguments |
+| `response.reasoning_summary_part.added` | `item_id`, `output_index`, `summary_index`, `part` | Reasoning summary opens (`summary_text`) |
+| `response.reasoning_summary_text.delta` | `item_id`, `output_index`, `summary_index`, `delta` | Live reasoning delta |
+| `response.reasoning_summary_text.done` | `item_id`, `output_index`, `summary_index`, `text` | Full reasoning summary text |
+| `response.reasoning_summary_part.done` | `item_id`, `output_index`, `summary_index`, `part` | Completed summary part |
+| `response.function_call_arguments.delta` | `item_id`, `output_index`, `delta` | Parsed tool call arguments (emitted once complete) |
+| `response.function_call_arguments.done` | `item_id`, `output_index`, `arguments` | Full arguments JSON string |
+| `response.completed` | `response` (status `completed`, final `output`, `output_text`, `usage`, `fermion_stats`) | Normal terminal frame |
+| `response.incomplete` | `response` (status `incomplete`, `incomplete_details.reason: "max_output_tokens"`) | Terminal frame when `finish_reason == "length"` |
+| `error` | `type: "error"`, `sequence_number`, `code: "generation_failed"`, `message: "generation failed"`, `param: null`, nested `error` envelope | Engine/generation failure mid-stream (sanitized; no traceback or `[DONE]`) |
+
+For text output, item `output_index`/`content_index` are 0 and every event for
+that message shares the same `item_id` (`msg_...`). A reasoning item
+(`rs_...`) is emitted at the next `output_index` with the reasoning summary
+events and is included in the completed `output` before the message, with
+`reasoning_content` also present at top level (matching the non-streaming
+convenience field). Tool calls (`fc_...`) stream `item_id`/`output_index` with
+the parsed arguments string and appear in `output` in the same shape as the
+non-streaming `function_call` items (`id`, `type`, `status`, `arguments`,
+`call_id`, `name`); an empty non-tool response emits an empty message item.
+`max_output_tokens`, `temperature`, `top_p`, `seed`, `stop` (same content
+hold-back), `instructions`, `input`/`messages`, `tools`, `tool_choice`,
+reasoning fields and prompt-cache reuse behave as in the chat endpoints;
+`usage` in the terminal response matches the non-streaming Responses usage
+(including `cached_tokens`). Validation, queueing, single-slot enforcement,
+disconnect cancellation and error sanitization match chat SSE: disconnects
+cancel the generation without an error frame, and queue timeout/slot busy
+errors are returned before SSE starts as normal JSON error envelopes.
 
 ### `GET /health` and `GET /v1/health`
 
@@ -324,9 +371,11 @@ neutrino_uptime_seconds 12.3
 - `SIGINT`/`SIGTERM` trigger graceful shutdown: active generations are
   cancelled, the serving loop stops, the engine lock is drained, and the
   engine/weights are closed. The server never touches ports 8080/8090.
-- Engine errors return 500 for non-streaming requests (or an SSE error event
-  then `[DONE]` mid-stream). `/health` then answers 503 and the server exits
-  with code 1, so that systemd starts a fresh process.
+- Engine errors return 500 for non-streaming requests. Chat/completions
+  streams emit a sanitized SSE error event then `[DONE]`; `/v1/responses`
+  streams emit a sanitized named `error` event and end without `[DONE]`.
+  `/health` then answers 503 and the server exits with code 1, so that systemd
+  starts a fresh process.
 
 ## API key auth and CORS
 
@@ -375,5 +424,6 @@ journalctl --user -u neutrino.service -f
   markers split across tokens are not leaked; UTF-8 sequences split across
   byte-level tokens are held until complete. Stop strings use a character
   hold-back buffer on `content`.
-- `/v1/completions` streaming is supported; `/v1/responses` streaming is not
-  (explicit 501).
+- `/v1/chat/completions`, `/v1/completions` and `/v1/responses` streaming are
+  supported; Responses uses named events and terminates with
+  `response.completed`/`response.incomplete` (no `[DONE]`).

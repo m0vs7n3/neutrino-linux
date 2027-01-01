@@ -4,34 +4,38 @@
   "provenance": {
     "method": "git-tracked hand-written source lines: .blood .c .h .cpp .hpp .m .mm .metal .cu .cuh .comp .inc .glsl .py .sh plus Makefile/CMakeLists.txt; excludes generated/vendored/assets/results/models/docs reference trees",
     "w0_commit": "f43e41b",
-    "final_source_commit": "f894db5",
-    "measured_on": "2026-12-29",
+    "final_source_commit": "42e85a5",
+    "measured_on": "2027-01-01",
     "w0_loc": 17710,
     "target_reduction_pct": 15,
     "glsl_template_loc": 8,
     "loc_scope": "product and tooling source at final_source_commit, excluding the mandated audit scanner tools/bullshit_scan.py",
-    "scanner_loc_excluded": 593
+    "scanner_loc_excluded": 593,
+    "previous_final_source_commit": "f894db5",
+    "feature_branch": "improve/responses-stream"
   },
   "loc": {
     "w0": 17710,
-    "final": 17187,
-    "saved": 523,
-    "saved_pct": 2.95,
+    "final": 17811,
+    "saved": -101,
+    "saved_pct": -0.57,
     "target_15pct_loc": 15054,
-    "gap_above_target_loc": 2133,
+    "gap_above_target_loc": 2757,
     "files_w0": 68,
     "files_final": 72,
-    "final_including_scanner_loc": 17780,
+    "final_including_scanner_loc": 18404,
     "files_final_including_scanner": 73,
-    "saved_including_scanner_loc": -70,
-    "saved_including_scanner_pct": -0.4,
-    "gap_above_target_loc_including_scanner": 2726
+    "saved_including_scanner_loc": -694,
+    "saved_including_scanner_pct": -3.92,
+    "gap_above_target_loc_including_scanner": 3350,
+    "followup_added_loc": 624,
+    "c2_final_loc": 17187
   },
   "docs": {
     "readme_lines_w0": 768,
     "readme_lines_final": 217,
     "markdown_lines_w0": 3534,
-    "markdown_lines_final": 2803,
+    "markdown_lines_final": 2907,
     "doc_dup_lines_w0": 8,
     "doc_dup_paras_w0": 0,
     "doc_dup_lines_final": 2,
@@ -56,7 +60,7 @@
     {
       "path": "tools/neutrino.py",
       "w0": 3283,
-      "final": 3148
+      "final": 3382
     },
     {
       "path": "src/vulkan_backend.cpp",
@@ -66,7 +70,7 @@
     {
       "path": "tests/test_harness.py",
       "w0": 1851,
-      "final": 1694
+      "final": 1697
     },
     {
       "path": "tests/test_deep.py",

@@ -12,12 +12,15 @@ results/models trees) is counted with the same method documented in
 [`docs/stats/ponytail_metrics.json`](stats/ponytail_metrics.json).
 
 - W0 baseline: `17,710 LOC` (commit `f43e41b`).
-- Final product-source (`f894db5`): `17,187 LOC` in `72` files.
-- Saved: `523 LOC` (`2.95%`); target is `15,054 LOC` (`-15%`), leaving a
-  `2,133 LOC` gap (unchanged target).
+- C2 final product-source (`f894db5`): `17,187 LOC` in `72` files; current
+  `improve/responses-stream` tree (`42e85a5`) adds the Responses streaming
+  feature and is `17,811 LOC` in `72` files (`624 LOC` added).
+- Current saved vs W0: `-101 LOC` (`-0.57%`, i.e. 101 LOC above baseline);
+  target is `15,054 LOC` (`-15%`), leaving a `2,757 LOC` gap (unchanged
+  target).
 - Including the mandated 593-LOC audit scanner (`tools/bullshit_scan.py`):
-  `17,780 LOC` in `73` files; `-70 LOC` (`-0.40%`) saved, `2,726 LOC` above the
-  target.
+  `18,404 LOC` in `73` files; `-694 LOC` (`-3.92%`) saved vs W0, `3,350 LOC`
+  above the target.
 - Target calculation reference: `15,054 LOC` is 85% of `17,710 LOC`.
 
 Safe cuts applied in the C2 pass (all verified behavior/test-preserving):
@@ -59,9 +62,9 @@ no-behavior-change constraint.
   needle run, not full 16K–131K prefills; prefill is sequential. Evidence:
   [`docs/verification.md`](verification.md) and
   [`docs/benchmarks.json`](benchmarks.json).
-- **`/v1/responses` is non-streaming only**; tool calls are parsed, not forced
-  with constrained decoding; repetition stopping is heuristic. See
-  [`docs/api.md`](api.md).
+- **Tool calls are parsed, not forced** with constrained decoding; repetition
+  stopping is heuristic. `/v1/responses` supports non-streaming JSON and
+  Responses-style SSE streaming (`stream: true`; see [`docs/api.md`](api.md)).
 - **Single generation slot** behind a bounded queue; run only one model process
   at a time on the reference memory budget. See
   [`docs/troubleshooting.md`](troubleshooting.md).

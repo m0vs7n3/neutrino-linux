@@ -477,9 +477,9 @@ connection). Key concurrency pieces:
 - **Endpoints**: `/health`, `/v1/health`, `/metrics` (no auth); `/v1/models`,
   `/models`, `/v1/models/neutrino-2`; `/v1/chat/completions` and
   `/chat/completions`; `/v1/completions` and `/completions`;
-  `/v1/responses` and `/responses` (non-streaming only; `stream:true` → 501);
-  `/`; `OPTIONS` CORS preflight. SSE event order and error envelopes are
-  documented in [`api.md`](api.md).
+  `/v1/responses` and `/responses` (non-streaming JSON or Responses-style
+  named SSE events); `/`; `OPTIONS` CORS preflight. SSE event order and error
+  envelopes are documented in [`api.md`](api.md).
 - **Auth/CORS/logging/metrics**: optional Bearer/`X-API-Key` check on
   `/v1/*` except health/metrics; foreign `Origin` and unknown `Host` refused
   unless allowed; `X-Request-ID` echo/generation; stderr request log (plain or
